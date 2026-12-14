@@ -1,0 +1,6 @@
+{
+  "name": "Dustø Music",
+  "description": "Plateforme de streaming musical et lecteur hors ligne avec design Liquid Glass, catalogue réel, égaliseur 7 bandes et DJ IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
