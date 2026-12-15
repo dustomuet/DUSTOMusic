@@ -21,6 +21,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +34,7 @@ import kotlinx.coroutines.launch
 class PlayerController(
     context: Context,
     private val dao: DustoDao,
+    private val resolveTrackStream: suspend (Track) -> Track = { it },
     private val onTrackPlayedEnough: (Track, Long) -> Unit
 ) {
     private val appContext = context.applicationContext
@@ -190,15 +194,19 @@ class PlayerController(
     fun playQueue(tracks: List<Track>, startIndex: Int = 0, offlineOnly: Boolean = false) {
         if (tracks.isEmpty()) return
         scope.launch {
-            val resolvedTracks = tracks.mapNotNull { track ->
-                val local = dao.getDownloadedTrack(track.id)
-                if (local != null) {
-                    local.toTrack()
-                } else if (offlineOnly) {
-                    null
-                } else {
-                    track
-                }
+            val resolvedTracks = coroutineScope {
+                tracks.map { track ->
+                    async {
+                        val local = dao.getDownloadedTrack(track.id)
+                        if (local != null) {
+                            local.toTrack()
+                        } else if (offlineOnly) {
+                            null
+                        } else {
+                            resolveTrackStream(track)
+                        }
+                    }
+                }.awaitAll().filterNotNull()
             }
 
             if (resolvedTracks.isEmpty()) {
@@ -242,7 +250,7 @@ class PlayerController(
     fun addToQueue(track: Track) {
         scope.launch {
             val local = dao.getDownloadedTrack(track.id)
-            val resolved = local?.toTrack() ?: track
+            val resolved = local?.toTrack() ?: resolveTrackStream(track)
             currentTrackList.add(resolved)
             mediaController?.addMediaItem(resolved.toMediaItem())
             _state.update { it.copy(queue = currentTrackList.toList()) }
@@ -273,6 +281,13 @@ class PlayerController(
                 controller.prepare()
             }
             controller.play()
+        }
+    }
+
+    fun pauseIfPlaying() {
+        val controller = mediaController ?: return
+        if (controller.isPlaying) {
+            controller.pause()
         }
     }
 

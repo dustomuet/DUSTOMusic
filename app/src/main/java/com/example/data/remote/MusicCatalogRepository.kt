@@ -8,10 +8,12 @@ import com.example.model.Artist
 import com.example.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
 
 private const val TAG = "MusicCatalogRepo"
+private val DEEZER_EXP_REGEX = Regex("exp=(\\d+)")
 
 data class SearchResultsBundle(
     val tracks: List<Track> = emptyList(),
@@ -19,9 +21,17 @@ data class SearchResultsBundle(
     val playlistsAndAlbums: List<AlbumOrPlaylist> = emptyList()
 )
 
+data class SearchSuggestionsBundle(
+    val queries: List<String> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val tracks: List<Track> = emptyList()
+)
+
 data class HomeCatalogBundle(
     val trending: List<Track> = emptyList(),
     val newReleases: List<Track> = emptyList(),
+    val liveRadios: List<Track> = emptyList(),
+    val youTubeTrending: List<Track> = emptyList(),
     val downloadableTracks: List<Track> = emptyList(),
     val popularArtists: List<Artist> = emptyList(),
     val trendingPlaylists: List<AlbumOrPlaylist> = emptyList()
@@ -29,9 +39,22 @@ data class HomeCatalogBundle(
 
 class MusicCatalogRepository(
     private val audiusManager: AudiusServiceManager,
+    private val deezerManager: DeezerServiceManager,
+    private val archiveManager: InternetArchiveServiceManager,
+    private val radioManager: RadioBrowserServiceManager,
+    private val youTubeManager: YouTubeServiceManager,
+    private val spotifyManager: SpotifyServiceManager,
     private val dao: DustoDao
 ) {
     val httpClient: OkHttpClient get() = audiusManager.okHttpClient
+
+    fun isYouTubeApiConfigured(): Boolean = youTubeManager.isApiKeyConfigured()
+
+    suspend fun resolveYouTubeInput(input: String): Result<Track> = runCatalogCatching {
+        val videoId = extractYouTubeVideoId(input)
+            ?: throw IllegalArgumentException("Lien ou identifiant YouTube invalide.")
+        youTubeManager.resolveVideoTrack(videoId)
+    }
 
     private suspend fun <T> withHostFailover(block: suspend (AudiusApi, String) -> T): T {
         var lastError: Exception? = null
@@ -51,70 +74,233 @@ class MusicCatalogRepository(
         throw lastError ?: IllegalStateException("Impossible de joindre le catalogue Audius.")
     }
 
+    private fun <T> interleave(
+        primary: List<T>,
+        secondary: List<T>,
+        primaryBatch: Int = 2,
+        keySelector: (T) -> String
+    ): List<T> {
+        val result = ArrayList<T>(primary.size + secondary.size)
+        val seen = HashSet<String>(primary.size + secondary.size)
+        var i = 0
+        var j = 0
+        while (i < primary.size || j < secondary.size) {
+            repeat(primaryBatch) {
+                if (i < primary.size) {
+                    val item = primary[i++]
+                    if (seen.add(keySelector(item))) result.add(item)
+                }
+            }
+            if (j < secondary.size) {
+                val item = secondary[j++]
+                if (seen.add(keySelector(item))) result.add(item)
+            }
+        }
+        return result
+    }
+
+    private fun prioritizeFullLength(tracks: List<Track>): List<Track> {
+        val (full, short) = tracks.partition { it.durationSec == 0 || it.durationSec >= 45 }
+        return full + short
+    }
+
+    private suspend fun fetchArchiveTracksFromDocs(
+        docs: List<IaDocDto>,
+        maxAlbumsToInspect: Int = 3,
+        maxTracksPerAlbum: Int = 4,
+        genreHint: String = ""
+    ): List<Track> = coroutineScope {
+        docs.filter { it.identifier.isNotBlank() }
+            .take(maxAlbumsToInspect)
+            .map { doc ->
+                async {
+                    runCatching {
+                        archiveManager.api.getItemMetadata(doc.identifier)
+                            .toTracks(doc.identifier, genreHint)
+                            .take(maxTracksPerAlbum)
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                    }.getOrElse { emptyList() }
+                }
+            }.awaitAll().flatten()
+    }
+
     suspend fun loadHomeCatalog(): Result<HomeCatalogBundle> {
         return try {
-            val bundle = withHostFailover { api, host ->
-                coroutineScope {
-                    val trendingDeferred = async {
-                        api.getTrendingTracks(limit = 25).data.orEmpty()
-                    }
-                    val undergroundDeferred = async {
-                        runCatching { api.getUndergroundTrending(limit = 20).data.orEmpty() }
-                            .getOrElse { emptyList() }
-                    }
-                    val playlistsDeferred = async {
-                        runCatching { api.getTrendingPlaylists(limit = 16).data.orEmpty() }
-                            .getOrElse { emptyList() }
-                    }
-
-                    val trendingDtos = trendingDeferred.await()
-                    val undergroundDtos = undergroundDeferred.await()
-                    val playlistsDtos = playlistsDeferred.await()
-
-                    val trending = trendingDtos
-                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                        .map { it.toTrack(host) }
-                    val newReleases = undergroundDtos
-                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                        .map { it.toTrack(host) }
-                    val downloadable = (trending + newReleases)
-                        .filter { it.isDownloadable }
-                        .distinctBy { it.id }
-
-                    val artists = trendingDtos
-                        .mapNotNull { it.user }
-                        .filter { !it.id.isNullOrBlank() }
-                        .distinctBy { it.id }
-                        .take(15)
-                        .map { it.toArtist() }
-
-                    val playlists = playlistsDtos
-                        .filter { !it.id.isNullOrBlank() }
-                        .map { it.toAlbumOrPlaylist() }
-
-                    if (trending.isEmpty() && newReleases.isEmpty()) {
-                        throw IllegalStateException("Catalogue temporairement vide sur $host")
-                    }
-
-                    cacheSection("trending", trending)
-                    cacheSection("new_releases", newReleases)
-
-                    HomeCatalogBundle(
-                        trending = trending,
-                        newReleases = newReleases,
-                        downloadableTracks = downloadable,
-                        popularArtists = artists,
-                        trendingPlaylists = playlists
-                    )
+            val bundle = coroutineScope {
+                val audiusDef = async {
+                    runCatching {
+                        withHostFailover { api, host ->
+                            coroutineScope {
+                                val trendingDeferred = async {
+                                    api.getTrendingTracks(limit = 30).data.orEmpty()
+                                }
+                                val undergroundDeferred = async {
+                                    runCatching { api.getUndergroundTrending(limit = 25).data.orEmpty() }
+                                        .getOrElse { emptyList() }
+                                }
+                                val playlistsDeferred = async {
+                                    runCatching { api.getTrendingPlaylists(limit = 16).data.orEmpty() }
+                                        .getOrElse { emptyList() }
+                                }
+                                Triple(
+                                    trendingDeferred.await() to host,
+                                    undergroundDeferred.await(),
+                                    playlistsDeferred.await()
+                                )
+                            }
+                        }
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        Log.w(TAG, "Audius home failed", it)
+                    }.getOrNull()
                 }
+
+                val archiveDef = async {
+                    runCatching {
+                        val docs = archiveManager.api.searchAudioCollections(
+                            query = "mediatype:audio AND (collection:netlabels OR collection:audio_music) AND format:VBR+MP3",
+                            rows = 12
+                        ).response?.docs.orEmpty().filter { it.identifier.isNotBlank() }
+                        val tracks = fetchArchiveTracksFromDocs(
+                            docs = docs,
+                            maxAlbumsToInspect = 3,
+                            maxTracksPerAlbum = 4
+                        )
+                        docs.map { it.toAlbumOrPlaylist() } to tracks
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        Log.w(TAG, "Archive.org home failed", it)
+                    }.getOrElse { emptyList<AlbumOrPlaylist>() to emptyList<Track>() }
+                }
+
+                val radioDef = async {
+                    runCatching {
+                        radioManager.withFailover { api ->
+                            coroutineScope {
+                                val topDef = async {
+                                    runCatching { api.getTopStations(limit = 16) }.getOrElse { emptyList() }
+                                }
+                                val hitsDef = async {
+                                    runCatching { api.searchStations(tag = "pop", limit = 10) }.getOrElse { emptyList() }
+                                }
+                                val rapDef = async {
+                                    runCatching { api.searchStations(tag = "hiphop", limit = 8) }.getOrElse { emptyList() }
+                                }
+                                val lofiDef = async {
+                                    runCatching { api.searchStations(tag = "lofi", limit = 8) }.getOrElse { emptyList() }
+                                }
+                                (hitsDef.await() + rapDef.await() + lofiDef.await() + topDef.await())
+                                    .mapNotNull { it.toTrackOrNull() }
+                                    .distinctBy { it.id }
+                                    .take(24)
+                            }
+                        }
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        Log.w(TAG, "RadioBrowser home failed", it)
+                    }.getOrElse { emptyList() }
+                }
+
+                val audiusTriple = audiusDef.await()
+                val (archiveAlbums, archiveTracks) = archiveDef.await()
+                val liveRadios = radioDef.await()
+
+                val host = audiusTriple?.first?.second.orEmpty()
+                val audiusTrendingDtos = audiusTriple?.first?.first.orEmpty()
+                val audiusTrending = if (host.isNotBlank()) {
+                    prioritizeFullLength(
+                        audiusTrendingDtos
+                            .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                            .map { it.toTrack(host) }
+                    )
+                } else emptyList()
+
+                val audiusUnderground = if (host.isNotBlank()) {
+                    prioritizeFullLength(
+                        audiusTriple?.second.orEmpty()
+                            .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                            .map { it.toTrack(host) }
+                    )
+                } else emptyList()
+
+                val audiusArtists = audiusTrendingDtos
+                    .mapNotNull { it.user }
+                    .filter { !it.id.isNullOrBlank() }
+                    .distinctBy { it.id }
+                    .take(18)
+                    .map { it.toArtist() }
+
+                val audiusPlaylists = audiusTriple?.third.orEmpty()
+                    .filter { !it.id.isNullOrBlank() }
+                    .map { it.toAlbumOrPlaylist() }
+
+                val archiveArtists = archiveTracks
+                    .filter { it.artistId.isNotBlank() }
+                    .distinctBy { it.artistId }
+                    .map { t ->
+                        Artist(
+                            id = t.artistId,
+                            name = t.artistName,
+                            profilePictureUrl = t.artworkUrl
+                        )
+                    }
+
+                val mergedCatalogTrending = interleave(
+                    audiusTrending,
+                    archiveTracks.take(6),
+                    primaryBatch = 3,
+                    keySelector = { it.id }
+                )
+                val mergedTrending = mergedCatalogTrending
+                val mergedNewReleases = interleave(
+                    audiusUnderground,
+                    archiveTracks.drop(6),
+                    primaryBatch = 2,
+                    keySelector = { it.id }
+                )
+                val downloadable = (audiusTrending + audiusUnderground + archiveTracks)
+                    .filter { it.isDownloadable }
+                    .distinctBy { it.id }
+
+                val mergedArtists = interleave(
+                    audiusArtists,
+                    archiveArtists,
+                    primaryBatch = 3,
+                    keySelector = { it.id }
+                ).take(22)
+
+                val mergedCollections = interleave(
+                    audiusPlaylists,
+                    archiveAlbums,
+                    primaryBatch = 2,
+                    keySelector = { it.id }
+                ).take(22)
+
+                if (mergedTrending.isEmpty() && mergedNewReleases.isEmpty() && liveRadios.isEmpty()) {
+                    throw IllegalStateException("Catalogue temporairement indisponible")
+                }
+
+                cacheSection("trending", mergedTrending.take(30))
+                cacheSection("new_releases", mergedNewReleases.take(25))
+
+                HomeCatalogBundle(
+                    trending = mergedTrending,
+                    newReleases = mergedNewReleases,
+                    liveRadios = liveRadios,
+                    youTubeTrending = emptyList(),
+                    downloadableTracks = downloadable,
+                    popularArtists = mergedArtists,
+                    trendingPlaylists = mergedCollections
+                )
             }
             Result.success(bundle)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "loadHomeCatalog failed, falling back to Room cache", e)
-            val cachedTrending = dao.getCachedSection("trending").map { it.toTrack() }
-            val cachedNew = dao.getCachedSection("new_releases").map { it.toTrack() }
+            val cachedTrending = dao.getCachedSection("trending").map { it.toTrack() }.filter { !it.isPreviewOnly }
+            val cachedNew = dao.getCachedSection("new_releases").map { it.toTrack() }.filter { !it.isPreviewOnly }
             if (cachedTrending.isNotEmpty() || cachedNew.isNotEmpty()) {
                 Result.success(
                     HomeCatalogBundle(
@@ -130,106 +316,454 @@ class MusicCatalogRepository(
     }
 
     suspend fun getTracksByGenre(genre: String): Result<List<Track>> = runCatalogCatching {
-        withHostFailover { api, host ->
-            val trending = api.getTrendingTracks(genre = genre, limit = 25).data.orEmpty()
-                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                .map { it.toTrack(host) }
-            if (trending.isNotEmpty()) trending
-            else api.searchTracks(query = genre, limit = 25).data.orEmpty()
-                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                .map { it.toTrack(host) }
+        coroutineScope {
+            val audiusDef = async {
+                runCatching {
+                    withHostFailover { api, host ->
+                        val trending = api.getTrendingTracks(genre = genre, limit = 25).data.orEmpty()
+                            .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                            .map { it.toTrack(host) }
+                        val searched = if (trending.size < 10) {
+                            api.searchTracks(query = genre, limit = 25).data.orEmpty()
+                                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                                .map { it.toTrack(host) }
+                        } else emptyList()
+                        prioritizeFullLength((trending + searched).distinctBy { it.id })
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "Audius genre $genre failed", it)
+                }.getOrElse { emptyList() }
+            }
+
+            val archiveDef = async {
+                runCatching {
+                    val sanitized = genre.replace("/", " ").replace("\"", "").trim()
+                    val docs = archiveManager.api.searchAudioCollections(
+                        query = "($sanitized) AND mediatype:audio AND (collection:netlabels OR collection:audio_music) AND format:MP3",
+                        rows = 5
+                    ).response?.docs.orEmpty()
+                    fetchArchiveTracksFromDocs(
+                        docs = docs,
+                        maxAlbumsToInspect = 3,
+                        maxTracksPerAlbum = 4,
+                        genreHint = genre
+                    )
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "Archive.org genre $genre failed", it)
+                }.getOrElse { emptyList() }
+            }
+
+            val radioDef = async {
+                runCatching {
+                    val radioTag = mapGenreToRadioTag(genre)
+                    radioManager.withFailover { api ->
+                        api.searchStations(tag = radioTag, limit = 10)
+                            .mapNotNull { it.toTrackOrNull() }
+                            .distinctBy { it.id }
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "RadioBrowser genre $genre failed", it)
+                }.getOrElse { emptyList() }
+            }
+
+            val mergedFullTracks = interleave(
+                audiusDef.await(),
+                archiveDef.await(),
+                primaryBatch = 3,
+                keySelector = { it.id }
+            )
+            val merged = interleave(
+                mergedFullTracks,
+                radioDef.await(),
+                primaryBatch = 4,
+                keySelector = { it.id }
+            )
+            if (merged.isEmpty()) {
+                throw IllegalStateException("Aucun morceau complet trouvé pour $genre")
+            }
+            merged
         }
     }
 
-    suspend fun searchAll(query: String): Result<SearchResultsBundle> = runCatalogCatching {
-        withHostFailover { api, host ->
-            coroutineScope {
-                val tracksDef = async {
-                    api.searchTracks(query = query, limit = 30).data.orEmpty()
-                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                        .map { it.toTrack(host) }
-                }
-                val artistsDef = async {
-                    runCatching {
-                        api.searchUsers(query = query, limit = 15).data.orEmpty()
-                            .filter { !it.id.isNullOrBlank() }
-                            .map { it.toArtist() }
-                    }.getOrElse { emptyList() }
-                }
-                val playlistsDef = async {
-                    runCatching {
-                        api.searchPlaylists(query = query, limit = 15).data.orEmpty()
-                            .filter { !it.id.isNullOrBlank() }
-                            .map { it.toAlbumOrPlaylist() }
-                    }.getOrElse { emptyList() }
-                }
-                SearchResultsBundle(
-                    tracks = tracksDef.await(),
-                    artists = artistsDef.await(),
-                    playlistsAndAlbums = playlistsDef.await()
-                )
+    private fun mapGenreToRadioTag(genre: String): String = when (genre.lowercase()) {
+        "hip-hop/rap" -> "hiphop"
+        "french pop" -> "french"
+        "latin / reggaeton" -> "reggaeton"
+        "r&b/soul" -> "rnb"
+        "lo-fi" -> "lofi"
+        "k-pop" -> "kpop"
+        else -> genre.lowercase().substringBefore('/').trim()
+    }
+
+    suspend fun searchAll(
+        query: String,
+        spotifyAccessToken: String? = null
+    ): Result<SearchResultsBundle> = runCatalogCatching {
+        coroutineScope {
+            val audiusDef = async {
+                runCatching {
+                    withHostFailover { api, host ->
+                        coroutineScope {
+                            val tracksDef = async {
+                                prioritizeFullLength(
+                                    api.searchTracks(query = query, limit = 30).data.orEmpty()
+                                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                                        .map { it.toTrack(host) }
+                                )
+                            }
+                            val artistsDef = async {
+                                runCatching {
+                                    api.searchUsers(query = query, limit = 15).data.orEmpty()
+                                        .filter { !it.id.isNullOrBlank() }
+                                        .map { it.toArtist() }
+                                }.getOrElse { emptyList() }
+                            }
+                            val playlistsDef = async {
+                                runCatching {
+                                    api.searchPlaylists(query = query, limit = 15).data.orEmpty()
+                                        .filter { !it.id.isNullOrBlank() }
+                                        .map { it.toAlbumOrPlaylist() }
+                                }.getOrElse { emptyList() }
+                            }
+                            SearchResultsBundle(
+                                tracks = tracksDef.await(),
+                                artists = artistsDef.await(),
+                                playlistsAndAlbums = playlistsDef.await()
+                            )
+                        }
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             }
+
+            val archiveDef = async {
+                runCatching {
+                    val clean = query.replace("\"", "").trim()
+                    val docs = archiveManager.api.searchAudioCollections(
+                        query = "($clean) AND mediatype:audio AND (collection:netlabels OR collection:audio_music OR collection:etree OR collection:opensource_audio) AND format:MP3",
+                        rows = 12
+                    ).response?.docs.orEmpty().filter { it.identifier.isNotBlank() }
+                    val tracks = fetchArchiveTracksFromDocs(
+                        docs = docs,
+                        maxAlbumsToInspect = 4,
+                        maxTracksPerAlbum = 5
+                    )
+                    docs.map { it.toAlbumOrPlaylist() } to tracks
+                }.onFailure { if (it is CancellationException) throw it }
+                    .getOrElse { emptyList<AlbumOrPlaylist>() to emptyList<Track>() }
+            }
+
+            val radioDef = async {
+                runCatching {
+                    val cleanTag = query.trim().lowercase().substringBefore(' ')
+                    radioManager.withFailover { api ->
+                        coroutineScope {
+                            val byNameDef = async {
+                                runCatching { api.searchStations(name = query.trim(), limit = 10) }
+                                    .getOrElse { emptyList() }
+                            }
+                            val byTagDef = async {
+                                if (cleanTag.length >= 2) {
+                                    runCatching { api.searchStations(tag = cleanTag, limit = 10) }
+                                        .getOrElse { emptyList() }
+                                } else emptyList()
+                            }
+                            (byNameDef.await() + byTagDef.await())
+                                .mapNotNull { it.toTrackOrNull() }
+                                .distinctBy { it.id }
+                                .take(12)
+                        }
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
+            }
+
+            val youtubeDef = async {
+                runCatching {
+                    val directVideoId = extractYouTubeVideoId(query)
+                    if (directVideoId != null) {
+                        listOf(youTubeManager.resolveVideoTrack(directVideoId))
+                    } else if (youTubeManager.isApiKeyConfigured()) {
+                        youTubeManager.searchMusic(query)
+                    } else {
+                        emptyList()
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "YouTube search failed", it)
+                }.getOrElse { emptyList() }
+            }
+
+            val spotifyDef = async {
+                runCatching {
+                    val resource = extractSpotifyResource(query)
+                    if (resource != null) {
+                        listOf(spotifyManager.resolveViaOEmbed(resource))
+                    } else if (!spotifyAccessToken.isNullOrBlank()) {
+                        spotifyManager.searchCatalogWithToken(spotifyAccessToken, query)
+                    } else {
+                        emptyList()
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "Spotify lookup/search failed", it)
+                }.getOrElse { emptyList() }
+            }
+
+            val audiusBundle = audiusDef.await() ?: SearchResultsBundle()
+            val (archiveAlbums, archiveTracks) = archiveDef.await()
+            val radioTracks = radioDef.await()
+            val youtubeTracks = youtubeDef.await()
+            val spotifyTracks = spotifyDef.await()
+
+            val fullTracks = interleave(audiusBundle.tracks, archiveTracks, primaryBatch = 3) { it.id }
+            val isDirectSpotifyLookup = extractSpotifyResource(query) != null
+            val isDirectYouTubeLookup = extractYouTubeVideoId(query) != null
+            val combinedTracks = when {
+                isDirectSpotifyLookup -> (spotifyTracks + fullTracks + radioTracks + youtubeTracks).distinctBy { it.id }
+                isDirectYouTubeLookup -> (youtubeTracks + spotifyTracks + fullTracks + radioTracks).distinctBy { it.id }
+                else -> (spotifyTracks + fullTracks + radioTracks + youtubeTracks).distinctBy { it.id }
+            }
+
+            val archiveArtists = archiveTracks
+                .filter { it.artistId.isNotBlank() }
+                .distinctBy { it.artistId }
+                .map { Artist(id = it.artistId, name = it.artistName, profilePictureUrl = it.artworkUrl) }
+            val combinedArtists = interleave(audiusBundle.artists, archiveArtists, primaryBatch = 3) { it.id }
+                .distinctBy { it.id }
+
+            val combinedCollections = interleave(audiusBundle.playlistsAndAlbums, archiveAlbums, primaryBatch = 2) { it.id }
+                .distinctBy { it.id }
+
+            SearchResultsBundle(
+                tracks = combinedTracks,
+                artists = combinedArtists,
+                playlistsAndAlbums = combinedCollections
+            )
         }
     }
 
     suspend fun searchTracksOnly(query: String, limit: Int = 15): Result<List<Track>> = runCatalogCatching {
-        withHostFailover { api, host ->
-            api.searchTracks(query = query, limit = limit).data.orEmpty()
-                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                .map { it.toTrack(host) }
+        coroutineScope {
+            val audiusDef = async {
+                runCatching {
+                    withHostFailover { api, host ->
+                        prioritizeFullLength(
+                            api.searchTracks(query = query, limit = limit).data.orEmpty()
+                                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                                .map { it.toTrack(host) }
+                        )
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
+            }
+            val archiveDef = async {
+                runCatching {
+                    val clean = query.replace("\"", "").trim()
+                    val docs = archiveManager.api.searchAudioCollections(
+                        query = "($clean) AND mediatype:audio AND (collection:netlabels OR collection:audio_music) AND format:MP3",
+                        rows = 4
+                    ).response?.docs.orEmpty()
+                    fetchArchiveTracksFromDocs(docs, maxAlbumsToInspect = 2, maxTracksPerAlbum = 4)
+                }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
+            }
+
+            interleave(audiusDef.await(), archiveDef.await(), primaryBatch = 3) { it.id }.take(limit)
+        }
+    }
+
+    suspend fun fetchSearchSuggestions(query: String, limit: Int = 8): Result<SearchSuggestionsBundle> = runCatalogCatching {
+        val clean = query.trim()
+        if (clean.length < 2) return@runCatalogCatching SearchSuggestionsBundle()
+        coroutineScope {
+            val audiusDef = async {
+                runCatching {
+                    withHostFailover { api, host ->
+                        coroutineScope {
+                            val tracksDef = async {
+                                prioritizeFullLength(
+                                    api.searchTracks(query = clean, limit = limit).data.orEmpty()
+                                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                                        .map { it.toTrack(host) }
+                                )
+                            }
+                            val usersDef = async {
+                                runCatching {
+                                    api.searchUsers(query = clean, limit = 6).data.orEmpty()
+                                        .filter { !it.id.isNullOrBlank() }
+                                        .map { it.toArtist() }
+                                }.getOrElse { emptyList() }
+                            }
+                            tracksDef.await() to usersDef.await()
+                        }
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList<Track>() to emptyList<Artist>() }
+            }
+
+            val deezerQueryHintsDef = async {
+                runCatching {
+                    val tracks = deezerManager.api.searchTracks(query = clean, limit = 6).data.orEmpty()
+                    tracks.flatMap { dto ->
+                        listOfNotNull(
+                            dto.artist?.name?.trim()?.takeIf { it.isNotBlank() },
+                            dto.title?.trim()?.takeIf { it.isNotBlank() }
+                        )
+                    }.distinct()
+                }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
+            }
+
+            val (audiusTracks, audiusArtists) = audiusDef.await()
+            val dzHints = deezerQueryHintsDef.await()
+
+            val querySuggestions = buildList {
+                audiusArtists.forEach { add(it.name) }
+                audiusTracks.forEach { add(it.title) }
+                dzHints.forEach { add(it) }
+            }
+                .map { it.trim() }
+                .filter { it.length >= 2 && !it.equals(clean, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+                .take(limit)
+
+            SearchSuggestionsBundle(
+                queries = querySuggestions,
+                artists = audiusArtists.take(4),
+                tracks = audiusTracks.take(4)
+            )
         }
     }
 
     suspend fun getArtistDetail(artistId: String): Result<Triple<Artist, List<Track>, List<AlbumOrPlaylist>>> =
         runCatalogCatching {
-            withHostFailover { api, host ->
-                coroutineScope {
-                    val userDef = async { api.getUser(artistId).data }
-                    val tracksDef = async {
-                        runCatching {
-                            api.getUserTracks(artistId, limit = 30).data.orEmpty()
-                                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                                .map { it.toTrack(host) }
-                        }.getOrElse { emptyList() }
+            when {
+                artistId.startsWith("dz_art_") -> {
+                    val rawId = artistId.removePrefix("dz_art_").toLongOrNull()
+                        ?: throw IllegalStateException("Identifiant artiste invalide")
+                    coroutineScope {
+                        val artistDef = async { deezerManager.api.getArtist(rawId) }
+                        val topTracksDef = async {
+                            runCatching {
+                                deezerManager.api.getArtistTopTracks(rawId, limit = 30).data.orEmpty()
+                                    .mapNotNull { it.toTrack() }
+                            }.getOrElse { emptyList() }
+                        }
+                        val albumsDef = async {
+                            runCatching {
+                                deezerManager.api.getArtistAlbums(rawId, limit = 25).data.orEmpty()
+                                    .filter { it.id > 0L }
+                                    .map { it.toAlbumOrPlaylist() }
+                            }.getOrElse { emptyList() }
+                        }
+                        Triple(artistDef.await().toArtist(), topTracksDef.await(), albumsDef.await())
                     }
-                    val albumsDef = async {
-                        runCatching {
-                            api.getUserAlbums(artistId, limit = 20).data.orEmpty()
-                                .filter { !it.id.isNullOrBlank() }
-                                .map { it.toAlbumOrPlaylist() }
-                        }.getOrElse { emptyList() }
-                    }
-                    val playlistsDef = async {
-                        runCatching {
-                            api.getUserPlaylists(artistId, limit = 15).data.orEmpty()
-                                .filter { !it.id.isNullOrBlank() }
-                                .map { it.toAlbumOrPlaylist() }
-                        }.getOrElse { emptyList() }
-                    }
+                }
+                artistId.startsWith("ia_art_") -> {
+                    val creatorName = decodeIaArtistName(artistId).ifBlank { "Artiste" }
+                    val clean = creatorName.replace("\"", "")
+                    val docs = archiveManager.api.searchAudioCollections(
+                        query = "(creator:\"$clean\" OR \"$clean\") AND mediatype:audio AND format:MP3",
+                        rows = 10
+                    ).response?.docs.orEmpty().filter { it.identifier.isNotBlank() }
+                    val collections = docs.map { it.toAlbumOrPlaylist() }
+                    val tracks = fetchArchiveTracksFromDocs(docs, maxAlbumsToInspect = 4, maxTracksPerAlbum = 6)
+                    val artist = Artist(
+                        id = artistId,
+                        name = creatorName,
+                        trackCount = tracks.size,
+                        profilePictureUrl = collections.firstOrNull()?.artworkUrl.orEmpty(),
+                        coverPhotoUrl = collections.firstOrNull()?.artworkUrl.orEmpty()
+                    )
+                    Triple(artist, tracks, collections)
+                }
+                else -> {
+                    withHostFailover { api, host ->
+                        coroutineScope {
+                            val userDef = async { api.getUser(artistId).data }
+                            val tracksDef = async {
+                                runCatching {
+                                    api.getUserTracks(artistId, limit = 30).data.orEmpty()
+                                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                                        .map { it.toTrack(host) }
+                                }.getOrElse { emptyList() }
+                            }
+                            val albumsDef = async {
+                                runCatching {
+                                    api.getUserAlbums(artistId, limit = 20).data.orEmpty()
+                                        .filter { !it.id.isNullOrBlank() }
+                                        .map { it.toAlbumOrPlaylist() }
+                                }.getOrElse { emptyList() }
+                            }
+                            val playlistsDef = async {
+                                runCatching {
+                                    api.getUserPlaylists(artistId, limit = 15).data.orEmpty()
+                                        .filter { !it.id.isNullOrBlank() }
+                                        .map { it.toAlbumOrPlaylist() }
+                                }.getOrElse { emptyList() }
+                            }
 
-                    val userDto = userDef.await()
-                        ?: throw IllegalStateException("Artiste introuvable")
-                    val tracks = tracksDef.await()
-                    val collections = (albumsDef.await() + playlistsDef.await()).distinctBy { it.id }
-                    Triple(userDto.toArtist(), tracks, collections)
+                            val userDto = userDef.await()
+                                ?: throw IllegalStateException("Artiste introuvable")
+                            val tracks = tracksDef.await()
+                            val collections = (albumsDef.await() + playlistsDef.await()).distinctBy { it.id }
+                            Triple(userDto.toArtist(), tracks, collections)
+                        }
+                    }
                 }
             }
         }
 
     suspend fun getAlbumOrPlaylistDetail(id: String): Result<AlbumOrPlaylist> = runCatalogCatching {
-        withHostFailover { api, host ->
-            val meta = runCatching {
-                api.getPlaylist(id).data?.firstOrNull()?.toAlbumOrPlaylist()
-            }.getOrNull() ?: AlbumOrPlaylist(id = id, title = "Collection")
-            val tracks = api.getPlaylistTracks(id).data.orEmpty()
-                .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
-                .map { it.toTrack(host) }
-            meta.copy(
-                trackCount = tracks.size,
-                tracks = tracks,
-                artworkUrl = meta.artworkUrl.ifBlank { tracks.firstOrNull()?.artworkUrl.orEmpty() }
-            )
+        when {
+            id.startsWith("ia_alb_") -> {
+                val ident = id.removePrefix("ia_alb_")
+                archiveManager.api.getItemMetadata(ident).toAlbumOrPlaylist(ident)
+            }
+            id.startsWith("dz_alb_") -> {
+                val rawId = id.removePrefix("dz_alb_").toLongOrNull()
+                    ?: throw IllegalStateException("Identifiant album invalide")
+                deezerManager.api.getAlbum(rawId).toAlbumOrPlaylist()
+            }
+            id.startsWith("dz_pl_") -> {
+                val rawId = id.removePrefix("dz_pl_").toLongOrNull()
+                    ?: throw IllegalStateException("Identifiant playlist invalide")
+                deezerManager.api.getPlaylist(rawId).toAlbumOrPlaylist()
+            }
+            else -> {
+                withHostFailover { api, host ->
+                    val meta = runCatching {
+                        api.getPlaylist(id).data?.firstOrNull()?.toAlbumOrPlaylist()
+                    }.getOrNull() ?: AlbumOrPlaylist(id = id, title = "Collection")
+                    val tracks = api.getPlaylistTracks(id).data.orEmpty()
+                        .filter { it.isStreamable != false && !it.id.isNullOrBlank() }
+                        .map { it.toTrack(host) }
+                    meta.copy(
+                        trackCount = tracks.size,
+                        tracks = tracks,
+                        artworkUrl = meta.artworkUrl.ifBlank { tracks.firstOrNull()?.artworkUrl.orEmpty() }
+                    )
+                }
+            }
         }
+    }
+
+    suspend fun resolveFreshStreamTrack(track: Track): Track {
+        if (!track.id.startsWith("dz_trk_") || track.isLocalVault) return track
+        val nowSec = System.currentTimeMillis() / 1000L
+        val expSec = DEEZER_EXP_REGEX.find(track.streamUrl)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (expSec != null && expSec > nowSec + 60L && track.streamUrl.isNotBlank()) {
+            return track
+        }
+        val rawId = track.id.removePrefix("dz_trk_").toLongOrNull() ?: return track
+        val freshDto = runCatching { deezerManager.api.getTrack(rawId) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return track
+        val freshPreview = freshDto.preview?.takeIf { it.isNotBlank() } ?: return track
+        return track.copy(
+            streamUrl = freshPreview,
+            artworkUrl = track.artworkUrl.ifBlank { freshDto.album?.bestCoverUrl().orEmpty() },
+            isPreviewOnly = true,
+            provider = "Deezer"
+        )
     }
 
     private suspend fun cacheSection(sectionKey: String, tracks: List<Track>) {

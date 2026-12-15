@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
@@ -84,12 +85,14 @@ import com.example.ui.viewmodel.UiState
 @Composable
 fun LibraryScreen(
     playlistsState: UiState<List<UserPlaylistDoc>>,
+    isGuestMode: Boolean = false,
     favoritesCount: Int,
     downloadsCount: Int,
     totalVaultBytes: Long,
     historyCount: Int,
     bottomContentPadding: PaddingValues,
     onCreatePlaylist: (String, String) -> Unit,
+    onImportLocalAudio: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -133,7 +136,7 @@ fun LibraryScreen(
                         color = DustoWhite
                     )
                     Text(
-                        text = "Synchronisée avec votre compte Dustø",
+                        text = if (isGuestMode) "Session invité locale (hors cloud)" else "Synchronisée avec votre compte Dustø",
                         style = MaterialTheme.typography.bodyMedium,
                         color = DustoSilver
                     )
@@ -205,6 +208,18 @@ fun LibraryScreen(
                             .weight(1f)
                             .testTag("lib_eq_card")
                     )
+                }
+                OutlinedButton(
+                    onClick = onImportLocalAudio,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("import_local_audio_lib_btn")
+                ) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, tint = DustoCrimsonGlow)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Importer des fichiers audio (MP3, FLAC, WAV)", color = DustoWhite)
                 }
             }
         }
@@ -379,6 +394,7 @@ fun DownloadsScreen(
     playbackState: PlaybackUiState,
     bottomContentPadding: PaddingValues,
     onBack: () -> Unit,
+    onImportLocalAudio: () -> Unit = {},
     onPlayTracks: (List<Track>, Int) -> Unit,
     onDeleteDownload: (String) -> Unit,
     onDeleteAllDownloads: () -> Unit
@@ -508,6 +524,19 @@ fun DownloadsScreen(
                             Text("Tout écouter sans Internet")
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = onImportLocalAudio,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("import_local_audio_vault_btn")
+                    ) {
+                        Icon(Icons.Default.AudioFile, contentDescription = null, tint = DustoWhite)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Importer MP3 / FLAC / WAV", color = DustoWhite)
+                    }
                 }
             }
         }
@@ -515,12 +544,28 @@ fun DownloadsScreen(
         if (downloadedTracks.isEmpty()) {
             item {
                 LiquidGlassSurface(cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Aucun morceau téléchargé. Appuyez sur Télécharger dans le menu d'un morceau dont les droits l'autorisent pour l'écouter sans connexion.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = DustoSilver,
-                        modifier = Modifier.padding(20.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Aucun morceau hors ligne. Téléchargez des titres autorisés ou importez vos propres fichiers MP3, FLAC ou WAV depuis votre téléphone.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = DustoSilver
+                        )
+                        OutlinedButton(
+                            onClick = onImportLocalAudio,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("import_local_audio_empty_btn")
+                        ) {
+                            Icon(Icons.Default.AudioFile, contentDescription = null, tint = DustoCrimsonGlow)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Importer des fichiers audio locaux", color = DustoWhite)
+                        }
+                    }
                 }
             }
         } else {

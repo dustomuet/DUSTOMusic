@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -71,17 +72,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.remote.extractYouTubeVideoId
 import com.example.model.LyricsResult
 import com.example.model.PlaybackUiState
 import com.example.model.RepeatModeOption
 import com.example.model.Track
+import com.example.player.YouTubeMusicLauncher
 import com.example.ui.components.LiquidGlassSurface
+import com.example.ui.components.YouTubeEmbedController
+import com.example.ui.components.YouTubeEmbedPlayer
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.DustoBlack
 import com.example.ui.theme.DustoCrimson
@@ -114,9 +121,15 @@ fun FullPlayerScreen(
     onJumpToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onStartSleepTimer: (Int) -> Unit,
-    onCancelSleepTimer: () -> Unit
+    onCancelSleepTimer: () -> Unit,
+    onYouTubeControllerReady: (YouTubeEmbedController) -> Unit = {},
+    onYouTubeSnapshot: (Boolean, Boolean, Long, Long) -> Unit = { _, _, _, _ -> },
+    onYouTubeTrackEnded: () -> Unit = {},
+    onYouTubeEmbedError: (Int) -> Unit = {}
 ) {
     val track = playbackState.currentTrack
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     var showLyrics by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
@@ -309,9 +322,15 @@ fun FullPlayerScreen(
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = if (track.isLocalVault) "COFFRE HORS LIGNE" else "LECTURE DUSTØ",
+                            text = when {
+                                track.isLocalVault -> "COFFRE HORS LIGNE"
+                                track.provider == "Radio 24/7" -> "RADIO EN DIRECT • 24/7"
+                                track.provider == "Spotify" -> "APERÇU SPOTIFY • 30S"
+                                track.isPreviewOnly -> "EXTRAIT CATALOGUE • 30S"
+                                else -> "LECTURE DUSTØ"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (track.isLocalVault) SuccessGreen else DustoCrimsonGlow
+                            color = if (track.isLocalVault || track.provider == "Radio 24/7") SuccessGreen else DustoCrimsonGlow
                         )
                         if (playbackState.sleepTimerRemainingMs != null) {
                             Text(
@@ -341,7 +360,13 @@ fun FullPlayerScreen(
                     }
                 }
 
-                // Center Artwork OR Synced Lyrics
+                // Center Artwork OR Official Embed Player / Synced Lyrics
+                val ytVideoId = remember(track.id, track.streamUrl, track.provider) {
+                    if (track.provider == "YouTube" || track.id.startsWith("yt_vid_")) {
+                        extractYouTubeVideoId(track.streamUrl) ?: track.id.removePrefix("yt_vid_")
+                    } else null
+                }?.takeIf { it.isNotBlank() }
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -349,7 +374,73 @@ fun FullPlayerScreen(
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!showLyrics) {
+                    if (ytVideoId != null) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            LiquidGlassSurface(
+                                cornerRadius = 22.dp,
+                                crimsonAccent = playbackState.isPlaying,
+                                modifier = if (showLyrics) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(190.dp)
+                                } else {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .align(Alignment.CenterHorizontally)
+                                }
+                            ) {
+                                YouTubeEmbedPlayer(
+                                    videoId = ytVideoId,
+                                    onControllerReady = onYouTubeControllerReady,
+                                    onPlaybackSnapshot = onYouTubeSnapshot,
+                                    onTrackEnded = onYouTubeTrackEnded,
+                                    onEmbedError = onYouTubeEmbedError
+                                )
+                            }
+                            if (showLyrics) {
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    SyncedLyricsPane(
+                                        lyricsState = lyricsState,
+                                        positionMs = playbackState.positionMs,
+                                        onSeekToMs = onSeek
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Streaming vidéo • sans téléchargement",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = DustoSilver,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            uriHandler.openUri("https://www.youtube.com/watch?v=$ytVideoId")
+                                        },
+                                        modifier = Modifier.testTag("open_youtube_external_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            tint = DustoCrimsonGlow,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Ouvrir sur YouTube", color = DustoCrimsonGlow)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!showLyrics) {
                         LiquidGlassSurface(
                             cornerRadius = 28.dp,
                             crimsonAccent = playbackState.isPlaying,
@@ -429,9 +520,30 @@ fun FullPlayerScreen(
                         }
                     }
 
+                    if (track.provider == "Spotify" || track.isPreviewOnly) {
+                        TextButton(
+                            onClick = { YouTubeMusicLauncher.openTrack(context, track) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("full_player_open_yt_music_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = DustoCrimsonGlow,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Écouter sur YouTube Music", color = DustoCrimsonGlow)
+                        }
+                    }
+
                     // Progress Slider
+                    val isLiveRadio = track.provider == "Radio 24/7"
                     val durationMs = playbackState.durationMs.coerceAtLeast(1L)
-                    val currentFraction = if (isScrubbing) {
+                    val currentFraction = if (isLiveRadio) {
+                        1f
+                    } else if (isScrubbing) {
                         scrubPosition
                     } else {
                         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -439,17 +551,22 @@ fun FullPlayerScreen(
 
                     Slider(
                         value = currentFraction,
+                        enabled = !isLiveRadio,
                         onValueChange = {
-                            isScrubbing = true
-                            scrubPosition = it
+                            if (!isLiveRadio) {
+                                isScrubbing = true
+                                scrubPosition = it
+                            }
                         },
                         onValueChangeFinished = {
-                            onSeek((scrubPosition * durationMs).toLong())
-                            isScrubbing = false
+                            if (!isLiveRadio) {
+                                onSeek((scrubPosition * durationMs).toLong())
+                                isScrubbing = false
+                            }
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = DustoWhite,
-                            activeTrackColor = DustoCrimson,
+                            activeTrackColor = if (isLiveRadio) SuccessGreen else DustoCrimson,
                             inactiveTrackColor = Color(0x44FFFFFF)
                         ),
                         modifier = Modifier.testTag("player_progress_slider")
@@ -467,9 +584,9 @@ fun FullPlayerScreen(
                             color = DustoSilver
                         )
                         Text(
-                            text = formatDurationMs(playbackState.durationMs),
+                            text = if (isLiveRadio) "EN DIRECT 24/7" else formatDurationMs(playbackState.durationMs),
                             style = MaterialTheme.typography.labelMedium,
-                            color = DustoSilver
+                            color = if (isLiveRadio) SuccessGreen else DustoSilver
                         )
                     }
 

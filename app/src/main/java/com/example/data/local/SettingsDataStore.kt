@@ -23,8 +23,17 @@ data class AppSettingsState(
     val offlineModeOnly: Boolean = false,
     val amoledBlackMode: Boolean = false,
     val highQualityCache: Boolean = true,
-    val fadeSleepTimer: Boolean = true
-)
+    val fadeSleepTimer: Boolean = true,
+    val spotifyClientId: String = "",
+    val spotifyAccessToken: String = "",
+    val spotifyRefreshToken: String = "",
+    val spotifyTokenExpiresAtMs: Long = 0L,
+    val spotifyPendingPkceVerifier: String = "",
+    val spotifyPendingState: String = ""
+) {
+    val isSpotifyConnected: Boolean
+        get() = spotifyAccessToken.isNotBlank() || spotifyRefreshToken.isNotBlank()
+}
 
 class SettingsDataStore(context: Context) {
     private val dataStore = context.applicationContext.dustoPrefsDataStore
@@ -48,7 +57,13 @@ class SettingsDataStore(context: Context) {
             offlineModeOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
             amoledBlackMode = prefs[KEY_AMOLED_BLACK] ?: false,
             highQualityCache = prefs[KEY_HQ_CACHE] ?: true,
-            fadeSleepTimer = prefs[KEY_FADE_SLEEP] ?: true
+            fadeSleepTimer = prefs[KEY_FADE_SLEEP] ?: true,
+            spotifyClientId = prefs[KEY_SPOTIFY_CLIENT_ID].orEmpty(),
+            spotifyAccessToken = prefs[KEY_SPOTIFY_ACCESS_TOKEN].orEmpty(),
+            spotifyRefreshToken = prefs[KEY_SPOTIFY_REFRESH_TOKEN].orEmpty(),
+            spotifyTokenExpiresAtMs = prefs[KEY_SPOTIFY_EXPIRES_AT_MS] ?: 0L,
+            spotifyPendingPkceVerifier = prefs[KEY_SPOTIFY_PKCE_VERIFIER].orEmpty(),
+            spotifyPendingState = prefs[KEY_SPOTIFY_PKCE_STATE].orEmpty()
         )
     }
 
@@ -87,6 +102,39 @@ class SettingsDataStore(context: Context) {
         dataStore.edit { it[KEY_FADE_SLEEP] = enabled }
     }
 
+    suspend fun setSpotifyClientId(clientId: String) {
+        dataStore.edit { it[KEY_SPOTIFY_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun savePendingSpotifyPkce(verifier: String, state: String) {
+        dataStore.edit {
+            it[KEY_SPOTIFY_PKCE_VERIFIER] = verifier
+            it[KEY_SPOTIFY_PKCE_STATE] = state
+        }
+    }
+
+    suspend fun saveSpotifyTokens(accessToken: String, refreshToken: String, expiresAtMs: Long) {
+        dataStore.edit {
+            it[KEY_SPOTIFY_ACCESS_TOKEN] = accessToken
+            if (refreshToken.isNotBlank()) {
+                it[KEY_SPOTIFY_REFRESH_TOKEN] = refreshToken
+            }
+            it[KEY_SPOTIFY_EXPIRES_AT_MS] = expiresAtMs
+            it[KEY_SPOTIFY_PKCE_VERIFIER] = ""
+            it[KEY_SPOTIFY_PKCE_STATE] = ""
+        }
+    }
+
+    suspend fun clearSpotifySession() {
+        dataStore.edit {
+            it[KEY_SPOTIFY_ACCESS_TOKEN] = ""
+            it[KEY_SPOTIFY_REFRESH_TOKEN] = ""
+            it[KEY_SPOTIFY_EXPIRES_AT_MS] = 0L
+            it[KEY_SPOTIFY_PKCE_VERIFIER] = ""
+            it[KEY_SPOTIFY_PKCE_STATE] = ""
+        }
+    }
+
     companion object {
         private val KEY_EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         private val KEY_EQ_PRESET = stringPreferencesKey("eq_preset")
@@ -97,5 +145,11 @@ class SettingsDataStore(context: Context) {
         private val KEY_AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         private val KEY_HQ_CACHE = booleanPreferencesKey("hq_cache")
         private val KEY_FADE_SLEEP = booleanPreferencesKey("fade_sleep")
+        private val KEY_SPOTIFY_CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        private val KEY_SPOTIFY_ACCESS_TOKEN = stringPreferencesKey("spotify_access_token")
+        private val KEY_SPOTIFY_REFRESH_TOKEN = stringPreferencesKey("spotify_refresh_token")
+        private val KEY_SPOTIFY_EXPIRES_AT_MS = androidx.datastore.preferences.core.longPreferencesKey("spotify_expires_at_ms")
+        private val KEY_SPOTIFY_PKCE_VERIFIER = stringPreferencesKey("spotify_pkce_verifier")
+        private val KEY_SPOTIFY_PKCE_STATE = stringPreferencesKey("spotify_pkce_state")
     }
 }

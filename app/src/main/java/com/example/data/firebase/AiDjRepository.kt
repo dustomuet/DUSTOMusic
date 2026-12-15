@@ -53,20 +53,20 @@ class AiDjRepository(
             "vibeDescription" to Schema.string(description = "Description courte de l'ambiance sonore (ex: 'Basses profondes, synthés nocturnes, 124 BPM')"),
             "searchQueries" to Schema.array(
                 items = Schema.string(),
-                description = "4 requêtes de recherche musicale précises (genres, styles ou noms d'artistes) pour trouver de vrais morceaux sur Audius"
+                description = "4 requêtes de recherche musicale précises (genres, styles ou noms d'artistes célèbres/indépendants) pour trouver de vrais morceaux dans le catalogue mondial"
             ),
             "recommendedGenres" to Schema.array(
                 items = Schema.string(),
-                description = "3 genres musicaux recommandés (ex: 'Electronic', 'House', 'Lo-Fi')"
+                description = "3 genres musicaux recommandés (ex: 'Electronic', 'House', 'Pop')"
             )
         )
     )
 
     private val systemPrompt = content {
         text(
-            "Tu es DUSTØ DJ, un curateur musical intelligent expert en musique indépendante et électronique. " +
+            "Tu es DUSTØ DJ, un curateur musical intelligent expert en musique mondiale (pop, rap, électro, R&B, afrobeats, rock) et scène indépendante. " +
                 "À partir des goûts, favoris et historique d'écoute de l'utilisateur, génère des recommandations personnalisées " +
-                "et des requêtes de recherche pertinentes en anglais/international pour le catalogue Audius. Réponds en JSON strict."
+                "et des requêtes de recherche pertinentes pour notre catalogue multi-sources. Réponds en JSON strict."
         )
     }
 
@@ -143,8 +143,8 @@ class AiDjRepository(
                 Morceaux favoris récents : $favSummary
                 Historique récent : $histSummary
 
-                Crée une session DJ DUSTØ sur mesure avec 4 requêtes de recherche concises (1-3 mots chacune)
-                adaptées pour découvrir de vrais morceaux audio sur Audius.
+                Crée une session DJ DUSTØ sur mesure avec 4 requêtes de recherche concises (1-3 mots chacune : artistes ou ambiances)
+                adaptées pour découvrir de vrais morceaux audio dans le catalogue mondial et indépendant.
             """.trimIndent()
 
             val jsonString = runWithFallback { model ->

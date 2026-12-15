@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
@@ -69,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.PlaybackUiState
 import com.example.model.Track
+import com.example.player.YouTubeMusicLauncher
 import com.example.ui.theme.DustoBlack
 import com.example.ui.theme.DustoCrimson
 import com.example.ui.theme.DustoCrimsonGlow
@@ -276,6 +281,7 @@ fun TrackRowItem(
     onExtraMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     LiquidGlassSurface(
@@ -355,7 +361,46 @@ fun TrackRowItem(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (track.durationSec > 0) {
+                    if (track.provider == "Radio 24/7") {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0x3322C55E))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "LIVE 24/7",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SuccessGreen
+                            )
+                        }
+                    } else if (track.provider == "Spotify") {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0x3322C55E))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = if (track.isPreviewOnly) "SPOTIFY • 30S" else "SPOTIFY • YT MUSIC",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SuccessGreen
+                            )
+                        }
+                    } else if (track.isPreviewOnly) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0x33E50914))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "Extrait 30s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DustoCrimsonGlow
+                            )
+                        }
+                    } else if (track.durationSec > 0) {
                         Text(
                             text = "• ${formatDurationSec(track.durationSec)}",
                             style = MaterialTheme.typography.labelMedium,
@@ -460,6 +505,18 @@ fun TrackRowItem(
                             onDownloadClick()
                         }
                     )
+                    if (track.isPreviewOnly || track.provider == "Spotify" || track.provider == "YouTube") {
+                        DropdownMenuItem(
+                            text = { Text("Écouter sur YouTube Music", color = DustoWhite) },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = DustoCrimsonGlow)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                YouTubeMusicLauncher.openTrack(context, track)
+                            }
+                        )
+                    }
                     if (onArtistClick != null && track.artistId.isNotBlank()) {
                         DropdownMenuItem(
                             text = { Text("Voir l'artiste", color = DustoWhite) },

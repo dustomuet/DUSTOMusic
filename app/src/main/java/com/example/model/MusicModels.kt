@@ -20,7 +20,9 @@ data class Track(
     val releaseDate: String = "",
     val isDownloadable: Boolean = false,
     val isLocalVault: Boolean = false,
-    val localVaultUri: String? = null
+    val localVaultUri: String? = null,
+    val isPreviewOnly: Boolean = false,
+    val provider: String = "Audius"
 )
 
 @Immutable
@@ -120,16 +122,21 @@ enum class EqPreset(val label: String, val bandsDb: List<Float>) {
 val EQ_BAND_LABELS = listOf("60Hz", "170Hz", "400Hz", "1kHz", "2.4kHz", "6kHz", "15kHz")
 
 val MUSIC_GENRES = listOf(
-    "Electronic",
-    "Hip-Hop/Rap",
     "Pop",
+    "Hip-Hop/Rap",
+    "Electronic",
+    "French Pop",
+    "Afrobeats",
+    "Latin / Reggaeton",
+    "R&B/Soul",
     "Rock",
     "House",
     "Techno",
+    "K-Pop",
+    "Indie",
     "Lo-Fi",
-    "R&B/Soul",
-    "Ambient",
     "Jazz",
+    "Ambient",
     "Classical",
     "Metal"
 )

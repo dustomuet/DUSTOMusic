@@ -7,8 +7,13 @@ import com.example.data.firebase.FirestoreUserRepository
 import com.example.data.local.DustoDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.remote.AudiusServiceManager
+import com.example.data.remote.DeezerServiceManager
+import com.example.data.remote.InternetArchiveServiceManager
 import com.example.data.remote.LyricsRepository
 import com.example.data.remote.MusicCatalogRepository
+import com.example.data.remote.RadioBrowserServiceManager
+import com.example.data.remote.SpotifyServiceManager
+import com.example.data.remote.YouTubeServiceManager
 import com.example.player.DustoCacheManager
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -25,8 +30,36 @@ class AppContainer(context: Context) {
         AudiusServiceManager()
     }
 
+    val deezerManager: DeezerServiceManager by lazy {
+        DeezerServiceManager(audiusManager)
+    }
+
+    val archiveManager: InternetArchiveServiceManager by lazy {
+        InternetArchiveServiceManager(audiusManager)
+    }
+
+    val radioBrowserManager: RadioBrowserServiceManager by lazy {
+        RadioBrowserServiceManager(audiusManager)
+    }
+
+    val youTubeManager: YouTubeServiceManager by lazy {
+        YouTubeServiceManager(audiusManager)
+    }
+
+    val spotifyManager: SpotifyServiceManager by lazy {
+        SpotifyServiceManager(audiusManager)
+    }
+
     val catalogRepository: MusicCatalogRepository by lazy {
-        MusicCatalogRepository(audiusManager, dao)
+        MusicCatalogRepository(
+            audiusManager,
+            deezerManager,
+            archiveManager,
+            radioBrowserManager,
+            youTubeManager,
+            spotifyManager,
+            dao
+        )
     }
 
     val lyricsRepository: LyricsRepository by lazy {

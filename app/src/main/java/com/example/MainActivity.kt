@@ -1,7 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -54,10 +56,12 @@ import com.example.data.firebase.signOut
 import com.example.data.local.AppSettingsState
 import com.example.di.AppContainer
 import com.example.model.Track
+import com.example.player.YouTubeMusicLauncher
 import com.example.ui.components.BottomNavTab
 import com.example.ui.components.DustoBackdrop
 import com.example.ui.components.DustoBottomBar
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.YouTubeEmbedController
 import com.example.ui.navigation.DustoRoute
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.AuthScreen
@@ -77,16 +81,23 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.DustoTheme
 import com.example.ui.viewmodel.DustoViewModel
+import com.example.ui.viewmodel.GUEST_USER_ID
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class MainActivity : ComponentActivity() {
+    private val _pendingSpotifyCallback = MutableStateFlow<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Must configure Firebase App Check before Firebase.ai / Firestore calls or setContent
         configureAppCheck(this, intent)
+        captureSpotifyCallback(intent)
         enableEdgeToEdge()
 
         setContent {
@@ -99,17 +110,45 @@ class MainActivity : ComponentActivity() {
                 darkTheme = true,
                 amoledPureBlack = appSettings.amoledBlackMode
             ) {
-                DustoRootContent(container = container)
+                DustoRootContent(
+                    container = container,
+                    pendingSpotifyCallback = _pendingSpotifyCallback.asStateFlow(),
+                    onConsumeSpotifyCallback = { _pendingSpotifyCallback.value = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSpotifyCallback(intent)
+    }
+
+    private fun captureSpotifyCallback(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "dustomusic" && data.host == "spotify-callback") {
+            _pendingSpotifyCallback.value = data
         }
     }
 }
 
 @Composable
-private fun DustoRootContent(container: AppContainer) {
+private fun DustoRootContent(
+    container: AppContainer,
+    pendingSpotifyCallback: StateFlow<Uri?>,
+    onConsumeSpotifyCallback: () -> Unit
+) {
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var isGuestSession by rememberSaveable { mutableStateOf(false) }
     val currentUser by Firebase.auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+    LaunchedEffect(currentUser) {
+        if (currentUser != null) {
+            isGuestSession = false
+        }
+    }
 
     if (showSplash) {
         SplashScreen(onFinished = { showSplash = false })
@@ -117,18 +156,26 @@ private fun DustoRootContent(container: AppContainer) {
     }
 
     val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { /* authStateFlow updates automatically */ })
+    if (user == null && !isGuestSession) {
+        AuthScreen(
+            onAuthSuccess = { isGuestSession = false },
+            onContinueAsGuest = { isGuestSession = true }
+        )
     } else {
-        key(user.uid) {
+        val effectiveUid = user?.uid ?: GUEST_USER_ID
+        key(effectiveUid) {
             val dustoViewModel: DustoViewModel = viewModel(
-                key = user.uid,
+                key = effectiveUid,
                 factory = viewModelFactory {
-                    initializer { DustoViewModel(container = container, currentUserId = user.uid) }
+                    initializer { DustoViewModel(container = container, currentUserId = effectiveUid) }
                 }
             )
             DustoAuthenticatedShell(
                 firebaseUser = user,
+                isGuestMode = user == null,
+                onExitGuestToSignIn = { isGuestSession = false },
+                pendingSpotifyCallback = pendingSpotifyCallback,
+                onConsumeSpotifyCallback = onConsumeSpotifyCallback,
                 viewModel = dustoViewModel
             )
         }
@@ -137,7 +184,11 @@ private fun DustoRootContent(container: AppContainer) {
 
 @Composable
 private fun DustoAuthenticatedShell(
-    firebaseUser: FirebaseUser,
+    firebaseUser: FirebaseUser?,
+    isGuestMode: Boolean,
+    onExitGuestToSignIn: () -> Unit,
+    pendingSpotifyCallback: StateFlow<Uri?>,
+    onConsumeSpotifyCallback: () -> Unit,
     viewModel: DustoViewModel
 ) {
     val context = LocalContext.current
@@ -145,6 +196,17 @@ private fun DustoAuthenticatedShell(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                viewModel.importLocalAudioFiles(uris)
+            }
+        }
+    )
+    val launchLocalAudioPicker = {
+        audioPickerLauncher.launch(arrayOf("audio/*"))
+    }
 
     // Notification permission for Media3 playback controls on Android 13+
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -171,6 +233,10 @@ private fun DustoAuthenticatedShell(
     val aiDjState by viewModel.aiDjState.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val recommendedSearches by viewModel.recommendedSearches.collectAsStateWithLifecycle()
+    val recommendedArtists by viewModel.recommendedArtists.collectAsStateWithLifecycle()
+    val searchSuggestions by viewModel.searchSuggestions.collectAsStateWithLifecycle()
+    val isLoadingSuggestions by viewModel.isLoadingSuggestions.collectAsStateWithLifecycle()
     val artistDetailState by viewModel.artistDetailState.collectAsStateWithLifecycle()
     val collectionDetailState by viewModel.collectionDetailState.collectAsStateWithLifecycle()
     val customPlaylistTracks by viewModel.customPlaylistTracks.collectAsStateWithLifecycle()
@@ -185,6 +251,25 @@ private fun DustoAuthenticatedShell(
     val totalVaultBytes by viewModel.totalVaultBytes.collectAsStateWithLifecycle()
     val activeDownloadIds by viewModel.activeDownloadIds.collectAsStateWithLifecycle()
     val streamCacheBytes by viewModel.streamCacheBytes.collectAsStateWithLifecycle()
+    val youTubeState by viewModel.youTubeState.collectAsStateWithLifecycle()
+    var youTubeEmbedController by remember { mutableStateOf<YouTubeEmbedController?>(null) }
+
+    val effectivePlaybackState = remember(playbackState, youTubeState) {
+        if (youTubeState.isActive) {
+            playbackState.copy(
+                currentTrack = youTubeState.currentTrack,
+                queue = youTubeState.queue,
+                currentIndex = youTubeState.currentIndex,
+                isPlaying = youTubeState.isPlaying,
+                isBuffering = youTubeState.isBuffering,
+                positionMs = youTubeState.positionMs,
+                durationMs = youTubeState.durationMs,
+                playbackError = youTubeState.errorMessage
+            )
+        } else {
+            playbackState
+        }
+    }
 
     val downloadedIds = remember(downloadedTracks) {
         downloadedTracks.map { it.trackId }.toSet()
@@ -192,17 +277,42 @@ private fun DustoAuthenticatedShell(
 
     var trackPendingPlaylist by remember { mutableStateOf<Track?>(null) }
 
+    val pendingCallbackUri by pendingSpotifyCallback.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingCallbackUri) {
+        val callback = pendingCallbackUri ?: return@LaunchedEffect
+        viewModel.handleSpotifyAuthCallback(callback)
+        onConsumeSpotifyCallback()
+    }
+
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
 
-    LaunchedEffect(playbackState.playbackError) {
-        val err = playbackState.playbackError
+    LaunchedEffect(Unit) {
+        viewModel.openYouTubeMusicEvents.collect { track ->
+            val opened = YouTubeMusicLauncher.openTrack(context, track)
+            if (!opened) {
+                snackbarHostState.showSnackbar("Impossible d'ouvrir YouTube Music ou le navigateur.")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.openFullPlayerEvents.collect {
+            navController.navigate(DustoRoute.FullPlayer) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(effectivePlaybackState.playbackError) {
+        val err = effectivePlaybackState.playbackError
         if (!err.isNullOrBlank()) {
             snackbarHostState.showSnackbar(err)
-            viewModel.playerController.clearError()
+            if (youTubeState.isActive) viewModel.clearYouTubeError()
+            else viewModel.playerController.clearError()
         }
     }
 
@@ -231,7 +341,7 @@ private fun DustoAuthenticatedShell(
     }
 
     val bottomOverlayPadding = PaddingValues(
-        bottom = if (isFullPlayer) 0.dp else if (playbackState.currentTrack != null) 168.dp else 98.dp
+        bottom = if (isFullPlayer) 0.dp else if (effectivePlaybackState.currentTrack != null) 168.dp else 98.dp
     )
 
     trackPendingPlaylist?.let { pendingTrack ->
@@ -274,7 +384,7 @@ private fun DustoAuthenticatedShell(
                             selectedGenre = selectedGenre,
                             genreTracksState = genreTracksState,
                             aiDjState = aiDjState,
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             favoriteIds = favoriteIds,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
@@ -309,12 +419,19 @@ private fun DustoAuthenticatedShell(
                     composable<DustoRoute.Search> {
                         SearchScreen(
                             searchHistory = searchHistory,
+                            recommendedSearches = recommendedSearches,
+                            recommendedArtists = recommendedArtists,
+                            searchSuggestions = searchSuggestions,
+                            isLoadingSuggestions = isLoadingSuggestions,
                             bottomContentPadding = bottomOverlayPadding,
+                            onQueryInputChange = { viewModel.onSearchInputChanged(it) },
                             onSubmitSearch = { q ->
                                 navController.navigate(DustoRoute.SearchResults(q))
                             },
                             onDeleteHistoryQuery = { viewModel.deleteSearchHistoryItem(it) },
-                            onClearHistory = { viewModel.clearSearchHistory() }
+                            onClearHistory = { viewModel.clearSearchHistory() },
+                            onOpenArtist = { artistId -> navController.navigate(DustoRoute.ArtistDetail(artistId)) },
+                            onPlayTrack = { track -> viewModel.playSingleTrack(track) }
                         )
                     }
 
@@ -326,7 +443,8 @@ private fun DustoAuthenticatedShell(
                         SearchResultsScreen(
                             query = route.query,
                             searchState = searchState,
-                            playbackState = playbackState,
+                            recommendedSearches = recommendedSearches,
+                            playbackState = effectivePlaybackState,
                             favoriteIds = favoriteIds,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
@@ -349,7 +467,8 @@ private fun DustoAuthenticatedShell(
                                 } else {
                                     navController.navigate(DustoRoute.PlaylistDetail(col.id, isCustom = false))
                                 }
-                            }
+                            },
+                            onOpenYouTubeMusic = { track -> viewModel.openOnYouTubeMusic(track) }
                         )
                     }
 
@@ -360,7 +479,7 @@ private fun DustoAuthenticatedShell(
                         }
                         ArtistDetailScreen(
                             artistState = artistDetailState,
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             favoriteIds = favoriteIds,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
@@ -391,7 +510,7 @@ private fun DustoAuthenticatedShell(
                             isAlbumPage = true,
                             collectionState = collectionDetailState,
                             customPlaylistTracks = emptyList(),
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             favoriteIds = favoriteIds,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
@@ -423,7 +542,7 @@ private fun DustoAuthenticatedShell(
                             isAlbumPage = false,
                             collectionState = collectionDetailState,
                             customPlaylistTracks = customPlaylistTracks,
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             favoriteIds = favoriteIds,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
@@ -450,17 +569,30 @@ private fun DustoAuthenticatedShell(
                     }
 
                     composable<DustoRoute.FullPlayer> {
-                        val currentTrack = playbackState.currentTrack
+                        val currentTrack = effectivePlaybackState.currentTrack
+                        val isYt = youTubeState.isActive
                         FullPlayerScreen(
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             lyricsState = lyricsState,
                             isFavorite = currentTrack != null && favoriteIds.contains(currentTrack.id),
                             isDownloaded = currentTrack != null && downloadedIds.contains(currentTrack.id),
                             onClose = { navController.popBackStack() },
-                            onSeek = { viewModel.playerController.seekTo(it) },
-                            onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
-                            onPrevious = { viewModel.playerController.previous() },
-                            onNext = { viewModel.playerController.next() },
+                            onSeek = { ms ->
+                                if (isYt) youTubeEmbedController?.seekToSeconds(ms / 1000f)
+                                else viewModel.playerController.seekTo(ms)
+                            },
+                            onTogglePlayPause = {
+                                if (isYt) youTubeEmbedController?.togglePlayPause()
+                                else viewModel.playerController.togglePlayPause()
+                            },
+                            onPrevious = {
+                                if (isYt) viewModel.previousYouTube()
+                                else viewModel.playerController.previous()
+                            },
+                            onNext = {
+                                if (isYt) viewModel.nextYouTube()
+                                else viewModel.playerController.next()
+                            },
                             onToggleShuffle = { viewModel.playerController.toggleShuffle() },
                             onToggleRepeat = { viewModel.playerController.toggleRepeatMode() },
                             onVolumeChange = { viewModel.playerController.setVolume(it) },
@@ -469,10 +601,22 @@ private fun DustoAuthenticatedShell(
                             onOpenArtist = { id -> navController.navigate(DustoRoute.ArtistDetail(id)) },
                             onOpenEqualizer = { navController.navigate(DustoRoute.Equalizer) },
                             onLoadLyrics = { viewModel.loadLyricsForCurrentTrack() },
-                            onJumpToQueueIndex = { viewModel.playerController.jumpToQueueIndex(it) },
-                            onRemoveFromQueue = { viewModel.playerController.removeFromQueue(it) },
+                            onJumpToQueueIndex = { idx ->
+                                if (isYt) viewModel.jumpToYouTubeIndex(idx)
+                                else viewModel.playerController.jumpToQueueIndex(idx)
+                            },
+                            onRemoveFromQueue = { idx ->
+                                if (isYt) viewModel.removeFromYouTubeQueue(idx)
+                                else viewModel.playerController.removeFromQueue(idx)
+                            },
                             onStartSleepTimer = { viewModel.startSleepTimer(it) },
-                            onCancelSleepTimer = { viewModel.cancelSleepTimer() }
+                            onCancelSleepTimer = { viewModel.cancelSleepTimer() },
+                            onYouTubeControllerReady = { controller -> youTubeEmbedController = controller },
+                            onYouTubeSnapshot = { playing, buffering, posMs, durMs ->
+                                viewModel.updateYouTubeSnapshot(playing, buffering, posMs, durMs)
+                            },
+                            onYouTubeTrackEnded = { viewModel.nextYouTube() },
+                            onYouTubeEmbedError = { code -> viewModel.handleYouTubeEmbedError(code) }
                         )
                     }
 
@@ -481,12 +625,14 @@ private fun DustoAuthenticatedShell(
                         val histCount = (historyState as? UiState.Success)?.data?.size ?: 0
                         LibraryScreen(
                             playlistsState = playlistsState,
+                            isGuestMode = isGuestMode,
                             favoritesCount = favCount,
                             downloadsCount = downloadedTracks.size,
                             totalVaultBytes = totalVaultBytes,
                             historyCount = histCount,
                             bottomContentPadding = bottomOverlayPadding,
                             onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
+                            onImportLocalAudio = launchLocalAudioPicker,
                             onOpenPlaylist = { id ->
                                 navController.navigate(DustoRoute.PlaylistDetail(id, isCustom = true))
                             },
@@ -501,9 +647,10 @@ private fun DustoAuthenticatedShell(
                         DownloadsScreen(
                             downloadedTracks = downloadedTracks,
                             totalVaultBytes = totalVaultBytes,
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             bottomContentPadding = bottomOverlayPadding,
                             onBack = { navController.popBackStack() },
+                            onImportLocalAudio = launchLocalAudioPicker,
                             onPlayTracks = { list, idx -> viewModel.playTracks(list, idx) },
                             onDeleteDownload = { viewModel.deleteDownload(it) },
                             onDeleteAllDownloads = { viewModel.deleteAllDownloads() }
@@ -513,7 +660,7 @@ private fun DustoAuthenticatedShell(
                     composable<DustoRoute.Favorites> {
                         FavoritesScreen(
                             favoritesState = favoritesState,
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
                             bottomContentPadding = bottomOverlayPadding,
@@ -530,7 +677,7 @@ private fun DustoAuthenticatedShell(
                     composable<DustoRoute.History> {
                         HistoryScreen(
                             historyState = historyState,
-                            playbackState = playbackState,
+                            playbackState = effectivePlaybackState,
                             favoriteIds = favoriteIds,
                             downloadedIds = downloadedIds,
                             activeDownloadIds = activeDownloadIds,
@@ -549,6 +696,7 @@ private fun DustoAuthenticatedShell(
                     composable<DustoRoute.Profile> {
                         ProfileScreen(
                             firebaseUser = firebaseUser,
+                            isGuestMode = isGuestMode,
                             profileState = userProfileState,
                             stats = listeningStats,
                             bottomContentPadding = bottomOverlayPadding,
@@ -557,10 +705,14 @@ private fun DustoAuthenticatedShell(
                             onOpenEqualizer = { navController.navigate(DustoRoute.Equalizer) },
                             onOpenDownloads = { navController.navigate(DustoRoute.Downloads) },
                             onSignOutClick = {
-                                signOut(
-                                    credentialManager = credentialManager,
-                                    scope = scope
-                                )
+                                if (isGuestMode) {
+                                    onExitGuestToSignIn()
+                                } else {
+                                    signOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope
+                                    )
+                                }
                             }
                         )
                     }
@@ -583,7 +735,18 @@ private fun DustoAuthenticatedShell(
                             onCancelSleepTimer = { viewModel.cancelSleepTimer() },
                             onClearStreamCache = { viewModel.clearStreamCache() },
                             onOpenEqualizer = { navController.navigate(DustoRoute.Equalizer) },
-                            onOpenDownloads = { navController.navigate(DustoRoute.Downloads) }
+                            onOpenDownloads = { navController.navigate(DustoRoute.Downloads) },
+                            onSaveSpotifyClientId = { clientId -> viewModel.saveSpotifyClientId(clientId) },
+                            onConnectSpotifyPkce = { clientId ->
+                                viewModel.startSpotifyPkceAuth(clientId) { authUri ->
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, authUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            },
+                            onDisconnectSpotify = { viewModel.disconnectSpotify() }
                         )
                     }
 
@@ -609,12 +772,21 @@ private fun DustoAuthenticatedShell(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        if (playbackState.currentTrack != null) {
+                        if (effectivePlaybackState.currentTrack != null) {
                             MiniPlayerBar(
-                                playbackState = playbackState,
+                                playbackState = effectivePlaybackState,
                                 onOpenFullPlayer = { navController.navigate(DustoRoute.FullPlayer) },
-                                onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
-                                onNextClick = { viewModel.playerController.next() }
+                                onTogglePlayPause = {
+                                    if (youTubeState.isActive) {
+                                        navController.navigate(DustoRoute.FullPlayer)
+                                    } else {
+                                        viewModel.playerController.togglePlayPause()
+                                    }
+                                },
+                                onNextClick = {
+                                    if (youTubeState.isActive) viewModel.nextYouTube()
+                                    else viewModel.playerController.next()
+                                }
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                         }

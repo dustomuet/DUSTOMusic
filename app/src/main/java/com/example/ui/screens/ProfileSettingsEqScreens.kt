@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Cached
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WifiOff
@@ -44,6 +47,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -96,6 +101,7 @@ import java.util.Locale
 @Composable
 fun ProfileScreen(
     firebaseUser: FirebaseUser?,
+    isGuestMode: Boolean = false,
     profileState: UiState<UserProfileDoc?>,
     stats: ListeningStats,
     bottomContentPadding: PaddingValues,
@@ -106,11 +112,19 @@ fun ProfileScreen(
     onSignOutClick: () -> Unit
 ) {
     val profile = (profileState as? UiState.Success)?.data
-    val displayName = profile?.displayName?.ifBlank { null }
-        ?: firebaseUser?.displayName?.ifBlank { null }
-        ?: "Auditeur Dustø"
-    val email = profile?.email?.ifBlank { null } ?: firebaseUser?.email.orEmpty()
-    val photoUrl = profile?.photoUrl?.ifBlank { null } ?: firebaseUser?.photoUrl?.toString().orEmpty()
+    val displayName = if (isGuestMode) {
+        "Invité Dustø"
+    } else {
+        profile?.displayName?.ifBlank { null }
+            ?: firebaseUser?.displayName?.ifBlank { null }
+            ?: "Auditeur Dustø"
+    }
+    val email = if (isGuestMode) {
+        "Session locale (sans compte)"
+    } else {
+        profile?.email?.ifBlank { null } ?: firebaseUser?.email.orEmpty()
+    }
+    val photoUrl = if (isGuestMode) "" else profile?.photoUrl?.ifBlank { null } ?: firebaseUser?.photoUrl?.toString().orEmpty()
     val preferredGenres = profile?.preferredGenres.orEmpty()
 
     var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -238,6 +252,22 @@ fun ProfileScreen(
             }
         }
 
+        if (isGuestMode) {
+            item {
+                LiquidGlassSurface(
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Mode invité : vos écoutes et playlists restent sur cet appareil. Connectez Google pour la synchronisation cloud.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = DustoSilver,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        }
+
         // Listening Statistics
         item {
             SectionHeader(title = "Statistiques d'écoute", subtitle = "Votre activité Dustø en temps réel")
@@ -330,21 +360,40 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Gérer le coffre hors ligne", color = DustoWhite)
                 }
-                Button(
-                    onClick = { showSignOutConfirm = true },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0x33E50914),
-                        contentColor = DustoCrimsonGlow
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .testTag("sign_out_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Déconnexion")
+                if (isGuestMode) {
+                    Button(
+                        onClick = onSignOutClick,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = DustoCrimson,
+                            contentColor = DustoWhite
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("guest_to_google_signin_btn")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Se connecter avec Google")
+                    }
+                } else {
+                    Button(
+                        onClick = { showSignOutConfirm = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0x33E50914),
+                            contentColor = DustoCrimsonGlow
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Déconnexion")
+                    }
                 }
             }
         }
@@ -395,8 +444,14 @@ fun SettingsScreen(
     onCancelSleepTimer: () -> Unit,
     onClearStreamCache: () -> Unit,
     onOpenEqualizer: () -> Unit,
-    onOpenDownloads: () -> Unit
+    onOpenDownloads: () -> Unit,
+    onSaveSpotifyClientId: (String) -> Unit = {},
+    onConnectSpotifyPkce: (String) -> Unit = {},
+    onDisconnectSpotify: () -> Unit = {}
 ) {
+    var spotifyClientIdInput by remember(settings.spotifyClientId) {
+        mutableStateOf(settings.spotifyClientId)
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -565,12 +620,125 @@ fun SettingsScreen(
             }
         }
 
+        // Spotify Metadata & OAuth 2.0 PKCE (0 $ / Sans Client Secret)
+        item {
+            LiquidGlassSurface(
+                cornerRadius = 20.dp,
+                crimsonAccent = settings.isSpotifyConnected,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, tint = DustoCrimsonGlow)
+                            Text(
+                                text = "Spotify API (OAuth PKCE)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = DustoWhite
+                            )
+                        }
+                        Text(
+                            text = if (settings.isSpotifyConnected) "Connecté" else "oEmbed 0$",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (settings.isSpotifyConnected) SuccessGreen else DustoSilver
+                        )
+                    }
+                    Text(
+                        text = "Les liens Spotify collés dans la recherche fonctionnent gratuitement via oEmbed sans clé. Optionnel : ajoutez votre Client ID Spotify (OAuth PKCE, sans Client Secret) pour activer /v1/search.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DustoSilver
+                    )
+                    Text(
+                        text = "Redirect URI : dustomusic://spotify-callback",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DustoCrimsonGlow
+                    )
+                    OutlinedTextField(
+                        value = spotifyClientIdInput,
+                        onValueChange = { spotifyClientIdInput = it },
+                        singleLine = true,
+                        label = { Text("Client ID Spotify personnel", color = DustoSilver) },
+                        placeholder = { Text("Ex: 3f8a9c...", color = DustoSilver.copy(alpha = 0.6f)) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DustoCrimson,
+                            unfocusedBorderColor = Color(0x44FFFFFF),
+                            focusedTextColor = DustoWhite,
+                            unfocusedTextColor = DustoWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("spotify_client_id_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSaveSpotifyClientId(spotifyClientIdInput) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("spotify_save_client_id_btn")
+                        ) {
+                            Text("Enregistrer", color = DustoWhite, maxLines = 1)
+                        }
+                        if (settings.isSpotifyConnected) {
+                            Button(
+                                onClick = onDisconnectSpotify,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0x33E50914),
+                                    contentColor = DustoCrimsonGlow
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("spotify_disconnect_btn")
+                            ) {
+                                Text("Déconnecter", maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = { onConnectSpotifyPkce(spotifyClientIdInput) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = DustoCrimson,
+                                    contentColor = DustoWhite
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("spotify_connect_pkce_btn")
+                            ) {
+                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Connecter", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             LiquidGlassSurface(cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("Dustø Music", style = MaterialTheme.typography.titleMedium, color = DustoWhite)
                     Text(
-                        text = "Version 1.0 • Streaming Media3, Coffre chiffré AES-256 & DJ IA",
+                        text = "Version 1.0 • Architecture hybride Spotify + YouTube Music, Media3 & Coffre AES-256",
                         style = MaterialTheme.typography.bodyMedium,
                         color = DustoSilver
                     )

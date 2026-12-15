@@ -39,17 +39,30 @@ data class FavoriteTrackDoc(
     val downloadable: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
-    fun toTrack(): Track = Track(
-        id = trackId.ifBlank { id },
-        title = title,
-        artistName = artistName,
-        artistId = artistId,
-        artworkUrl = artworkUrl,
-        streamUrl = streamUrl,
-        genre = genre,
-        durationSec = durationSec.toInt(),
-        isDownloadable = downloadable
-    )
+    fun toTrack(): Track {
+        val resolvedId = trackId.ifBlank { id }
+        val isDz = resolvedId.startsWith("dz_trk_")
+        val isYt = resolvedId.startsWith("yt_vid_")
+        return Track(
+            id = resolvedId,
+            title = title,
+            artistName = artistName,
+            artistId = artistId,
+            artworkUrl = artworkUrl,
+            streamUrl = streamUrl,
+            genre = genre,
+            durationSec = durationSec.toInt(),
+            isDownloadable = downloadable && !isDz && !isYt,
+            isPreviewOnly = isDz,
+            provider = when {
+                isYt -> "YouTube"
+                isDz -> "Deezer"
+                resolvedId.startsWith("ia_trk_") -> "Archive.org"
+                resolvedId.startsWith("rb_stn_") -> "Radio 24/7"
+                else -> "Audius"
+            }
+        )
+    }
 }
 
 @Keep
@@ -95,17 +108,29 @@ data class PlaylistTrackDoc(
     val orderIndex: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
-    fun toTrack(): Track = Track(
-        id = trackId,
-        title = title,
-        artistName = artistName,
-        artistId = artistId,
-        artworkUrl = artworkUrl,
-        streamUrl = streamUrl,
-        genre = genre,
-        durationSec = durationSec.toInt(),
-        isDownloadable = downloadable
-    )
+    fun toTrack(): Track {
+        val isDz = trackId.startsWith("dz_trk_")
+        val isYt = trackId.startsWith("yt_vid_")
+        return Track(
+            id = trackId,
+            title = title,
+            artistName = artistName,
+            artistId = artistId,
+            artworkUrl = artworkUrl,
+            streamUrl = streamUrl,
+            genre = genre,
+            durationSec = durationSec.toInt(),
+            isDownloadable = downloadable && !isDz && !isYt,
+            isPreviewOnly = isDz,
+            provider = when {
+                isYt -> "YouTube"
+                isDz -> "Deezer"
+                trackId.startsWith("ia_trk_") -> "Archive.org"
+                trackId.startsWith("rb_stn_") -> "Radio 24/7"
+                else -> "Audius"
+            }
+        )
+    }
 }
 
 @Keep
@@ -125,15 +150,27 @@ data class HistoryEntryDoc(
     val playedMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
-    fun toTrack(): Track = Track(
-        id = trackId,
-        title = title,
-        artistName = artistName,
-        artistId = artistId,
-        artworkUrl = artworkUrl,
-        streamUrl = streamUrl,
-        genre = genre,
-        durationSec = durationSec.toInt(),
-        isDownloadable = downloadable
-    )
+    fun toTrack(): Track {
+        val isDz = trackId.startsWith("dz_trk_")
+        val isYt = trackId.startsWith("yt_vid_")
+        return Track(
+            id = trackId,
+            title = title,
+            artistName = artistName,
+            artistId = artistId,
+            artworkUrl = artworkUrl,
+            streamUrl = streamUrl,
+            genre = genre,
+            durationSec = durationSec.toInt(),
+            isDownloadable = downloadable && !isDz && !isYt,
+            isPreviewOnly = isDz,
+            provider = when {
+                isYt -> "YouTube"
+                isDz -> "Deezer"
+                trackId.startsWith("ia_trk_") -> "Archive.org"
+                trackId.startsWith("rb_stn_") -> "Radio 24/7"
+                else -> "Audius"
+            }
+        )
+    }
 }

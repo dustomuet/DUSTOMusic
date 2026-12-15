@@ -383,7 +383,7 @@ fun HomeScreen(
                     item {
                         SectionHeader(title = "Sélection $selectedGenre", subtitle = "${tracks.size} titres")
                     }
-                    itemsIndexed(tracks.take(12), key = { _, t -> "genre_${t.id}" }) { idx, track ->
+                    itemsIndexed(tracks.take(20), key = { _, t -> "genre_${t.id}" }) { idx, track ->
                         TrackRowItem(
                             track = track,
                             isPlayingThis = playbackState.currentTrack?.id == track.id,
@@ -428,7 +428,7 @@ fun HomeScreen(
                 // Popular Artists
                 if (bundle.popularArtists.isNotEmpty()) {
                     item {
-                        SectionHeader(title = "Artistes populaires", subtitle = "Créateurs vérifiés et émergents")
+                        SectionHeader(title = "Artistes populaires", subtitle = "Créateurs indépendants, DJ & archives")
                         Spacer(modifier = Modifier.height(10.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             items(bundle.popularArtists, key = { it.id }) { artist ->
@@ -454,12 +454,38 @@ fun HomeScreen(
                     }
                 }
 
+                // Live 24/7 Music Radios (Hits & Commercial genres in full)
+                if (bundle.liveRadios.isNotEmpty()) {
+                    item {
+                        SectionHeader(
+                            title = "Radios Hits & Genres 24/7",
+                            subtitle = "Musique en continu gratuite et sans coupure de 30s"
+                        )
+                    }
+                    itemsIndexed(bundle.liveRadios.take(10), key = { _, t -> "radio_${t.id}" }) { idx, station ->
+                        TrackRowItem(
+                            track = station,
+                            isPlayingThis = playbackState.currentTrack?.id == station.id,
+                            isActuallyPlaying = playbackState.isPlaying,
+                            isFavorite = favoriteIds.contains(station.id),
+                            isDownloaded = downloadedIds.contains(station.id),
+                            isDownloading = activeDownloadIds.contains(station.id),
+                            onPlayClick = { onPlayTracks(bundle.liveRadios, idx) },
+                            onFavoriteClick = { onToggleFavorite(station) },
+                            onAddToQueue = { onAddToQueue(station) },
+                            onAddToPlaylist = { onAddToPlaylist(station) },
+                            onDownloadClick = { onDownloadTrack(station) },
+                            onArtistClick = null
+                        )
+                    }
+                }
+
                 // Trending Tracks
                 if (bundle.trending.isNotEmpty()) {
                     item {
-                        SectionHeader(title = "Tendances", subtitle = "Les plus écoutés cette semaine")
+                        SectionHeader(title = "Tendances", subtitle = "Titres complets • Indépendants, Remixes & Archives")
                     }
-                    itemsIndexed(bundle.trending.take(10), key = { _, t -> "trend_${t.id}" }) { idx, track ->
+                    itemsIndexed(bundle.trending.take(20), key = { _, t -> "trend_${t.id}" }) { idx, track ->
                         TrackRowItem(
                             track = track,
                             isPlayingThis = playbackState.currentTrack?.id == track.id,
@@ -482,7 +508,7 @@ fun HomeScreen(
                     item {
                         SectionHeader(title = "Nouveautés", subtitle = "Sorties récentes et découvertes")
                     }
-                    itemsIndexed(bundle.newReleases.take(8), key = { _, t -> "new_${t.id}" }) { idx, track ->
+                    itemsIndexed(bundle.newReleases.take(14), key = { _, t -> "new_${t.id}" }) { idx, track ->
                         TrackRowItem(
                             track = track,
                             isPlayingThis = playbackState.currentTrack?.id == track.id,

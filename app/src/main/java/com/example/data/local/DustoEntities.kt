@@ -30,7 +30,8 @@ data class DownloadedTrackEntity(
         durationSec = durationSec,
         isDownloadable = true,
         isLocalVault = true,
-        localVaultUri = "vault://$trackId"
+        localVaultUri = "vault://$trackId",
+        provider = if (trackId.startsWith("local_")) "Fichier local" else "Audius"
     )
 }
 
@@ -51,19 +52,31 @@ data class CachedTrackEntity(
     val isDownloadable: Boolean,
     val cachedAtMs: Long = System.currentTimeMillis()
 ) {
-    fun toTrack(): Track = Track(
-        id = trackId,
-        title = title,
-        artistName = artistName,
-        artistId = artistId,
-        artworkUrl = artworkUrl,
-        streamUrl = streamUrl,
-        downloadUrl = downloadUrl,
-        genre = genre,
-        durationSec = durationSec,
-        playCount = playCount,
-        isDownloadable = isDownloadable
-    )
+    fun toTrack(): Track {
+        val isDz = trackId.startsWith("dz_trk_")
+        val isYt = trackId.startsWith("yt_vid_")
+        return Track(
+            id = trackId,
+            title = title,
+            artistName = artistName,
+            artistId = artistId,
+            artworkUrl = artworkUrl,
+            streamUrl = streamUrl,
+            downloadUrl = downloadUrl,
+            genre = genre,
+            durationSec = durationSec,
+            playCount = playCount,
+            isDownloadable = isDownloadable && !isDz && !isYt,
+            isPreviewOnly = isDz,
+            provider = when {
+                isYt -> "YouTube"
+                isDz -> "Deezer"
+                trackId.startsWith("ia_trk_") -> "Archive.org"
+                trackId.startsWith("rb_stn_") -> "Radio 24/7"
+                else -> "Audius"
+            }
+        )
+    }
 }
 
 @Entity(tableName = "search_history")
