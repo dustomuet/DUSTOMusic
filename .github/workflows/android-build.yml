@@ -71,12 +71,25 @@ jobs:
         env:
           GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
+          set -o pipefail
           if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --console=plain --max-workers=2
+            ./gradlew :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --console=plain --max-workers=2 2>&1 | tee build.log
           else
-            gradle :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --console=plain --max-workers=2
+            gradle :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --console=plain --max-workers=2 2>&1 | tee build.log
           fi
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -nE "^e: |error:|FAILURE|What went wrong|Execution failed" -A4 build.log | head -150 || true
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
