@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-dustomus-0a025a1f-1e4e-4636-934b-4e518609352e</string>
+    <string name="recaptcha_site_key" translatable="false">6LcTD0cuAAAAANnJkR5GuHEDZypEbBd0RYNIa_cZ</string>
+</resources>

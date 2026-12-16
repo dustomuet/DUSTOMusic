@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "923750286458",
+    "project_id": "gen-lang-client-0668780979",
+    "storage_bucket": "gen-lang-client-0668780979.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:923750286458:android:33bf49ef0cabe9a7f5a7c3",
+        "android_client_info": {
+          "package_name": "com.dusto.music"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "923750286458-bo14i2gbu51dulb5npsp5ae644733itc.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.dusto.music",
+            "certificate_hash": "804d8723a13e2085a9fae7e2d896e3d1143f22b2"
+          }
+        },
+        {
+          "client_id": "923750286458-v304ia64qf4kbgsfd2af2tdnjgqgvnnp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDrn90e2QYoLk1BB6Uoq_8HTYoOJA8Ur0I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "923750286458-v304ia64qf4kbgsfd2af2tdnjgqgvnnp.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

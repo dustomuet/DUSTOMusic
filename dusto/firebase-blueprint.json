@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, preferences, and listening statistics.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address (private to owner)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Profile avatar URL."
+        },
+        "preferredGenres": {
+          "type": "array",
+          "description": "Bounded list of up to 10 favorite genre names."
+        },
+        "totalListeningMs": {
+          "type": "integer",
+          "description": "Total listening duration in milliseconds."
+        },
+        "tracksPlayedCount": {
+          "type": "integer",
+          "description": "Total number of played tracks."
+        },
+        "equalizerPreset": {
+          "type": "string",
+          "description": "Selected 7-band equalizer preset name."
+        },
+        "djMood": {
+          "type": "string",
+          "description": "Preferred AI DJ vibe."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "totalListeningMs", "tracksPlayedCount", "createdAt", "updatedAt"]
+    },
+    "FavoriteTrack": {
+      "title": "FavoriteTrack",
+      "description": "User's saved favorite track synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "trackId": {
+          "type": "string",
+          "description": "Catalog track ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artistName": {
+          "type": "string",
+          "description": "Artist display name."
+        },
+        "artistId": {
+          "type": "string",
+          "description": "Catalog artist ID."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Track cover artwork URL."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Authorized streaming URL."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Track genre."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Duration in seconds."
+        },
+        "downloadable": {
+          "type": "boolean",
+          "description": "Whether offline download is permitted by track rights."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when favorited."
+        }
+      },
+      "required": ["userId", "trackId", "title", "artistName", "artistId", "durationSec", "downloadable", "createdAt"]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "Custom playlist authored by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist title."
+        },
+        "description": {
+          "type": "string",
+          "description": "Playlist description."
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Playlist cover artwork URL."
+        },
+        "trackCount": {
+          "type": "integer",
+          "description": "Number of tracks in playlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated."
+        }
+      },
+      "required": ["userId", "name", "trackCount", "createdAt", "updatedAt"]
+    },
+    "PlaylistTrackItem": {
+      "title": "PlaylistTrackItem",
+      "description": "Track entry inside a user playlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "playlistId": {
+          "type": "string",
+          "description": "Parent playlist ID."
+        },
+        "trackId": {
+          "type": "string",
+          "description": "Catalog track ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artistName": {
+          "type": "string",
+          "description": "Artist name."
+        },
+        "artistId": {
+          "type": "string",
+          "description": "Artist ID."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Artwork URL."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Streaming URL."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Genre."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Duration in seconds."
+        },
+        "downloadable": {
+          "type": "boolean",
+          "description": "Download permission flag."
+        },
+        "orderIndex": {
+          "type": "integer",
+          "description": "Track order inside playlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when added."
+        }
+      },
+      "required": ["userId", "playlistId", "trackId", "title", "artistName", "artistId", "durationSec", "downloadable", "orderIndex", "createdAt"]
+    },
+    "ListeningHistoryEntry": {
+      "title": "ListeningHistoryEntry",
+      "description": "Recorded track playback entry in user's listening history.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "trackId": {
+          "type": "string",
+          "description": "Catalog track ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title."
+        },
+        "artistName": {
+          "type": "string",
+          "description": "Artist name."
+        },
+        "artistId": {
+          "type": "string",
+          "description": "Artist ID."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Artwork URL."
+        },
+        "streamUrl": {
+          "type": "string",
+          "description": "Streaming URL."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Genre."
+        },
+        "durationSec": {
+          "type": "integer",
+          "description": "Duration in seconds."
+        },
+        "downloadable": {
+          "type": "boolean",
+          "description": "Download permission flag."
+        },
+        "playedMs": {
+          "type": "integer",
+          "description": "Listened duration in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when played."
+        }
+      },
+      "required": ["userId", "trackId", "title", "artistName", "artistId", "durationSec", "downloadable", "playedMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile, equalizer settings, and listening stats."
+    },
+    "/users/{userId}/favorites/{trackId}": {
+      "schema": { "$ref": "#/entities/FavoriteTrack" },
+      "description": "User's favorite tracks synced across devices."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "User's custom playlists."
+    },
+    "/users/{userId}/playlists/{playlistId}/tracks/{itemId}": {
+      "schema": { "$ref": "#/entities/PlaylistTrackItem" },
+      "description": "Tracks inside a user's custom playlist."
+    },
+    "/users/{userId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/ListeningHistoryEntry" },
+      "description": "User's listening history log."
+    }
+  }
+}
