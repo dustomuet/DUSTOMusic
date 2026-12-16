@@ -1,0 +1,19 @@
+name: Unpack update
+on:
+  push:
+    paths: ['update.zip']
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          unzip -o update.zip -x ".github/*"
+          rm update.zip
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Update depuis le zip" || exit 0
+          git push
