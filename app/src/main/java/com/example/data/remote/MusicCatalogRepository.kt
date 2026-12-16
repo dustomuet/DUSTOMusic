@@ -509,23 +509,24 @@ class MusicCatalogRepository(
                 runCatching {
                     val resource = extractSpotifyResource(query)
                     if (resource != null) {
-                        listOf(spotifyManager.resolveViaOEmbed(resource))
+                        SearchResultsBundle(tracks = listOf(spotifyManager.resolveViaOEmbed(resource)))
                     } else if (!spotifyAccessToken.isNullOrBlank()) {
-                        spotifyManager.searchCatalogWithToken(spotifyAccessToken, query)
+                        spotifyManager.searchFullCatalog(spotifyAccessToken, query)
                     } else {
-                        emptyList()
+                        SearchResultsBundle()
                     }
                 }.onFailure {
                     if (it is CancellationException) throw it
                     Log.w(TAG, "Spotify lookup/search failed", it)
-                }.getOrElse { emptyList() }
+                }.getOrElse { SearchResultsBundle() }
             }
 
             val audiusBundle = audiusDef.await() ?: SearchResultsBundle()
             val (archiveAlbums, archiveTracks) = archiveDef.await()
             val radioTracks = radioDef.await()
             val youtubeTracks = youtubeDef.await()
-            val spotifyTracks = spotifyDef.await()
+            val spotifyBundle = spotifyDef.await()
+            val spotifyTracks = spotifyBundle.tracks
 
             val fullTracks = interleave(audiusBundle.tracks, archiveTracks, primaryBatch = 3) { it.id }
             val isDirectSpotifyLookup = extractSpotifyResource(query) != null
@@ -540,11 +541,15 @@ class MusicCatalogRepository(
                 .filter { it.artistId.isNotBlank() }
                 .distinctBy { it.artistId }
                 .map { Artist(id = it.artistId, name = it.artistName, profilePictureUrl = it.artworkUrl) }
-            val combinedArtists = interleave(audiusBundle.artists, archiveArtists, primaryBatch = 3) { it.id }
-                .distinctBy { it.id }
+            val combinedArtists = (
+                spotifyBundle.artists +
+                    interleave(audiusBundle.artists, archiveArtists, primaryBatch = 3) { it.id }
+                ).distinctBy { it.id }
 
-            val combinedCollections = interleave(audiusBundle.playlistsAndAlbums, archiveAlbums, primaryBatch = 2) { it.id }
-                .distinctBy { it.id }
+            val combinedCollections = (
+                spotifyBundle.playlistsAndAlbums +
+                    interleave(audiusBundle.playlistsAndAlbums, archiveAlbums, primaryBatch = 2) { it.id }
+                ).distinctBy { it.id }
 
             SearchResultsBundle(
                 tracks = combinedTracks,
@@ -664,18 +669,33 @@ class MusicCatalogRepository(
             .joinToString(" ")
         if (searchQuery.isBlank()) return null
 
-        val ytMatch = runCatching { youTubeManager.searchMusic(searchQuery).firstOrNull() }
+        // On prend plusieurs candidats YouTube et on ne garde que ceux dont l'intégration est autorisée,
+        // sinon le lecteur intégré se bloque (codes 101/150) et rien ne joue.
+        val candidates = runCatching { youTubeManager.searchMusic(searchQuery).take(6) }
             .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-        if (ytMatch != null) {
-            return ytMatch.copy(
-                title = track.title.ifBlank { ytMatch.title },
-                artistName = cleanArtist.ifBlank { ytMatch.artistName },
-                albumTitle = track.albumTitle.ifBlank { ytMatch.albumTitle },
-                artworkUrl = track.artworkUrl.ifBlank { ytMatch.artworkUrl }
-            )
+            .getOrDefault(emptyList())
+        if (candidates.isEmpty()) return null
+
+        val checked = coroutineScope {
+            candidates.map { candidate ->
+                async {
+                    val vid = extractYouTubeVideoId(candidate.streamUrl) ?: candidate.id.removePrefix("yt_vid_")
+                    val embeddable = runCatching { youTubeManager.checkPlayableInEmbed(vid) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                    candidate to embeddable
+                }
+            }.awaitAll()
         }
-        return null
+        val ytMatch = checked.firstOrNull { it.second == true }?.first
+            ?: checked.firstOrNull { it.second == null }?.first
+            ?: return null
+        return ytMatch.copy(
+            title = track.title.ifBlank { ytMatch.title },
+            artistName = cleanArtist.ifBlank { ytMatch.artistName },
+            albumTitle = track.albumTitle.ifBlank { ytMatch.albumTitle },
+            artworkUrl = track.artworkUrl.ifBlank { ytMatch.artworkUrl }
+        )
     }
 
     suspend fun findAlternativeYouTubeTracks(track: Track, excludedIds: Set<String>): List<Track> = coroutineScope {
@@ -791,9 +811,17 @@ class MusicCatalogRepository(
         )
     }
 
-    suspend fun getArtistDetail(artistId: String): Result<Triple<Artist, List<Track>, List<AlbumOrPlaylist>>> =
+    suspend fun getArtistDetail(
+        artistId: String,
+        spotifyAccessToken: String? = null
+    ): Result<Triple<Artist, List<Track>, List<AlbumOrPlaylist>>> =
         runCatalogCatching {
             when {
+                artistId.startsWith("sp_art_") -> {
+                    val token = spotifyAccessToken?.takeIf { it.isNotBlank() }
+                        ?: throw IllegalStateException("Connectez votre compte Spotify dans les paramètres.")
+                    spotifyManager.getArtistDetail(token, artistId.removePrefix("sp_art_"))
+                }
                 artistId.startsWith("dz_art_") -> {
                     val rawId = artistId.removePrefix("dz_art_").toLongOrNull()
                         ?: throw IllegalStateException("Identifiant artiste invalide")
@@ -870,8 +898,18 @@ class MusicCatalogRepository(
             }
         }
 
-    suspend fun getAlbumOrPlaylistDetail(id: String): Result<AlbumOrPlaylist> = runCatalogCatching {
+    suspend fun getAlbumOrPlaylistDetail(
+        id: String,
+        spotifyAccessToken: String? = null
+    ): Result<AlbumOrPlaylist> = runCatalogCatching {
         when {
+            id.startsWith("sp_alb_") -> {
+                val token = spotifyAccessToken?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Connectez votre compte Spotify dans les paramètres.")
+                spotifyManager.getAlbumDetail(token, id.removePrefix("sp_alb_"))
+            }
+            id.startsWith("sp_pl_") ->
+                throw IllegalStateException("Le contenu des playlists Spotify n'est pas accessible via l'API : cherchez les titres directement.")
             id.startsWith("ia_alb_") -> {
                 val ident = id.removePrefix("ia_alb_")
                 archiveManager.api.getItemMetadata(ident).toAlbumOrPlaylist(ident)

@@ -1,10 +1,14 @@
 package com.example.data.remote
 
 import android.net.Uri
+import com.example.model.AlbumOrPlaylist
+import com.example.model.Artist
 import com.example.model.Track
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +18,7 @@ import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Path
 import retrofit2.http.POST
 import retrofit2.http.Query
 import java.net.URI
@@ -53,13 +58,134 @@ data class SpotifyTokenResponseDto(
 
 @JsonClass(generateAdapter = true)
 data class SpotifySearchResponseDto(
-    @Json(name = "tracks") val tracks: SpotifyTracksPageDto? = null
+    @Json(name = "tracks") val tracks: SpotifyTracksPageDto? = null,
+    @Json(name = "artists") val artists: SpotifyArtistsPageDto? = null,
+    @Json(name = "albums") val albums: SpotifyAlbumsPageDto? = null,
+    @Json(name = "playlists") val playlists: SpotifyPlaylistsPageDto? = null
+)
+
+// Spotify renvoie parfois des éléments null dans "items" : on accepte donc List<X?>.
+@JsonClass(generateAdapter = true)
+data class SpotifyTracksPageDto(
+    @Json(name = "items") val items: List<SpotifyTrackDto?>? = null,
+    @Json(name = "total") val total: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
-data class SpotifyTracksPageDto(
-    @Json(name = "items") val items: List<SpotifyTrackDto>? = null
+data class SpotifyArtistsPageDto(
+    @Json(name = "items") val items: List<SpotifyArtistFullDto?>? = null
 )
+
+@JsonClass(generateAdapter = true)
+data class SpotifyAlbumsPageDto(
+    @Json(name = "items") val items: List<SpotifyAlbumFullDto?>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPlaylistsPageDto(
+    @Json(name = "items") val items: List<SpotifyPlaylistDto?>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyFollowersDto(
+    @Json(name = "total") val total: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyArtistFullDto(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "images") val images: List<SpotifyImageDto>? = null,
+    @Json(name = "followers") val followers: SpotifyFollowersDto? = null
+) {
+    fun toArtistOrNull(): Artist? {
+        val rawId = id?.takeIf { it.isNotBlank() } ?: return null
+        val cleanName = name?.takeIf { it.isNotBlank() } ?: return null
+        val pic = images.bestImageUrl()
+        return Artist(
+            id = "sp_art_$rawId",
+            name = cleanName,
+            followerCount = followers?.total ?: 0,
+            profilePictureUrl = pic,
+            coverPhotoUrl = pic
+        )
+    }
+}
+
+@JsonClass(generateAdapter = true)
+data class SpotifyAlbumFullDto(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "release_date") val releaseDate: String? = null,
+    @Json(name = "total_tracks") val totalTracks: Int? = null,
+    @Json(name = "images") val images: List<SpotifyImageDto>? = null,
+    @Json(name = "artists") val artists: List<SpotifyArtistRefDto>? = null,
+    @Json(name = "tracks") val tracks: SpotifyAlbumTracksPageDto? = null
+) {
+    fun toAlbumOrNull(): AlbumOrPlaylist? {
+        val rawId = id?.takeIf { it.isNotBlank() } ?: return null
+        val cleanName = name?.takeIf { it.isNotBlank() } ?: return null
+        val firstArtist = artists.orEmpty().firstOrNull()
+        return AlbumOrPlaylist(
+            id = "sp_alb_$rawId",
+            title = cleanName,
+            description = releaseDate.orEmpty(),
+            creatorName = artists.orEmpty().mapNotNull { it.name }.joinToString(", "),
+            creatorId = firstArtist?.id?.let { "sp_art_$it" }.orEmpty(),
+            isAlbum = true,
+            artworkUrl = images.bestImageUrl(),
+            trackCount = totalTracks ?: 0
+        )
+    }
+}
+
+@JsonClass(generateAdapter = true)
+data class SpotifyAlbumTracksPageDto(
+    @Json(name = "items") val items: List<SpotifyTrackDto?>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPlaylistOwnerDto(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "display_name") val displayName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPlaylistCountDto(
+    @Json(name = "total") val total: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SpotifyPlaylistDto(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "images") val images: List<SpotifyImageDto>? = null,
+    @Json(name = "owner") val owner: SpotifyPlaylistOwnerDto? = null,
+    @Json(name = "tracks") val tracks: SpotifyPlaylistCountDto? = null,
+    @Json(name = "items") val items: SpotifyPlaylistCountDto? = null
+) {
+    fun toPlaylistOrNull(): AlbumOrPlaylist? {
+        val rawId = id?.takeIf { it.isNotBlank() } ?: return null
+        val cleanName = name?.takeIf { it.isNotBlank() } ?: return null
+        return AlbumOrPlaylist(
+            id = "sp_pl_$rawId",
+            title = cleanName,
+            description = description.orEmpty().replace(Regex("<[^>]*>"), "").trim(),
+            creatorName = owner?.displayName.orEmpty(),
+            creatorId = "",
+            isAlbum = false,
+            artworkUrl = images.bestImageUrl(),
+            trackCount = (items ?: tracks)?.total ?: 0
+        )
+    }
+}
+
+private fun List<SpotifyImageDto>?.bestImageUrl(): String = this.orEmpty()
+    .sortedByDescending { (it.width ?: 0) * (it.height ?: 0) }
+    .firstOrNull { !it.url.isNullOrBlank() }
+    ?.url
+    .orEmpty()
 
 @JsonClass(generateAdapter = true)
 data class SpotifyTrackDto(
@@ -70,7 +196,8 @@ data class SpotifyTrackDto(
     @Json(name = "artists") val artists: List<SpotifyArtistRefDto>? = null,
     @Json(name = "album") val album: SpotifyAlbumRefDto? = null
 ) {
-    fun toTrackOrNull(): Track? {
+    fun toTrackOrNull(fallbackAlbum: SpotifyAlbumRefDto? = null): Track? {
+        val album = this.album ?: fallbackAlbum
         val rawId = id?.takeIf { it.isNotBlank() } ?: return null
         val cleanTitle = name?.takeIf { it.isNotBlank() } ?: return null
         val artistNames = artists.orEmpty().mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }
@@ -151,14 +278,42 @@ interface SpotifyAccountsApi {
 }
 
 interface SpotifyWebApi {
+    // Depuis février 2026 : limit max = 10 (défaut 5). Au-delà => HTTP 400. On pagine avec offset.
     @GET("v1/search")
-    suspend fun searchTracks(
+    suspend fun search(
         @Header("Authorization") bearerToken: String,
         @Query("q") query: String,
-        @Query("type") type: String = "track",
-        @Query("limit") limit: Int = 20
+        @Query("type") type: String = "track,artist,album,playlist",
+        @Query("limit") limit: Int = SPOTIFY_PAGE_SIZE,
+        @Query("offset") offset: Int = 0,
+        @Query("market") market: String? = "from_token"
     ): SpotifySearchResponseDto
+
+    @GET("v1/albums/{id}")
+    suspend fun getAlbum(
+        @Header("Authorization") bearerToken: String,
+        @Path("id") id: String,
+        @Query("market") market: String? = "from_token"
+    ): SpotifyAlbumFullDto
+
+    @GET("v1/artists/{id}")
+    suspend fun getArtist(
+        @Header("Authorization") bearerToken: String,
+        @Path("id") id: String
+    ): SpotifyArtistFullDto
+
+    @GET("v1/artists/{id}/albums")
+    suspend fun getArtistAlbums(
+        @Header("Authorization") bearerToken: String,
+        @Path("id") id: String,
+        @Query("include_groups") includeGroups: String = "album,single",
+        @Query("limit") limit: Int = SPOTIFY_PAGE_SIZE,
+        @Query("offset") offset: Int = 0,
+        @Query("market") market: String? = "from_token"
+    ): SpotifyAlbumsPageDto
 }
+
+const val SPOTIFY_PAGE_SIZE = 10
 
 object SpotifyPkceHelper {
     private val secureRandom = SecureRandom()
@@ -328,11 +483,77 @@ class SpotifyServiceManager(audiusManager: AudiusServiceManager) {
             }.getOrDefault(Triple(null, null, null))
         }
 
-    suspend fun searchCatalogWithToken(accessToken: String, query: String): List<Track> {
-        val response = webApi.searchTracks(
-            bearerToken = "Bearer $accessToken",
-            query = query
-        )
-        return response.tracks?.items.orEmpty().mapNotNull { it.toTrackOrNull() }
+    /**
+     * Recherche dans tout le catalogue Spotify (titres, artistes, albums, playlists).
+     * L'API ne renvoie que 10 résultats par type et par page : on lance [pages] pages en parallèle.
+     */
+    suspend fun searchFullCatalog(accessToken: String, query: String, pages: Int = 4): SearchResultsBundle =
+        coroutineScope {
+            val bearer = "Bearer $accessToken"
+            val responses = (0 until pages.coerceIn(1, 6)).map { page ->
+                async {
+                    runCatching {
+                        webApi.search(
+                            bearerToken = bearer,
+                            query = query,
+                            offset = page * SPOTIFY_PAGE_SIZE
+                        )
+                    }.getOrNull()
+                }
+            }.map { it.await() }
+
+            // Si TOUTES les pages échouent (jeton invalide, quota...), on remonte l'erreur.
+            if (responses.all { it == null }) {
+                webApi.search(bearerToken = bearer, query = query)
+            }
+            val ok = responses.filterNotNull()
+            SearchResultsBundle(
+                tracks = ok.flatMap { it.tracks?.items.orEmpty() }
+                    .mapNotNull { it?.toTrackOrNull() }
+                    .distinctBy { it.id },
+                artists = ok.flatMap { it.artists?.items.orEmpty() }
+                    .mapNotNull { it?.toArtistOrNull() }
+                    .distinctBy { it.id },
+                playlistsAndAlbums = (
+                    ok.flatMap { it.albums?.items.orEmpty() }.mapNotNull { it?.toAlbumOrNull() } +
+                        ok.flatMap { it.playlists?.items.orEmpty() }.mapNotNull { it?.toPlaylistOrNull() }
+                    ).distinctBy { it.id }
+            )
+        }
+
+    suspend fun searchCatalogWithToken(accessToken: String, query: String): List<Track> =
+        searchFullCatalog(accessToken, query, pages = 3).tracks
+
+    suspend fun getAlbumDetail(accessToken: String, albumId: String): AlbumOrPlaylist {
+        val dto = webApi.getAlbum("Bearer $accessToken", albumId)
+        val base = dto.toAlbumOrNull() ?: throw IllegalStateException("Album Spotify introuvable")
+        val ref = SpotifyAlbumRefDto(id = dto.id, name = dto.name, releaseDate = dto.releaseDate, images = dto.images)
+        val tracks = dto.tracks?.items.orEmpty().mapNotNull { it?.toTrackOrNull(ref) }
+        return base.copy(tracks = tracks, trackCount = tracks.size.takeIf { it > 0 } ?: base.trackCount)
+    }
+
+    suspend fun getArtistDetail(
+        accessToken: String,
+        artistId: String
+    ): Triple<Artist, List<Track>, List<AlbumOrPlaylist>> = coroutineScope {
+        val bearer = "Bearer $accessToken"
+        val artistDef = async { webApi.getArtist(bearer, artistId) }
+        val albumsDef = async {
+            runCatching {
+                (0 until 3).map { page ->
+                    async {
+                        webApi.getArtistAlbums(bearer, artistId, offset = page * SPOTIFY_PAGE_SIZE)
+                            .items.orEmpty().mapNotNull { it?.toAlbumOrNull() }
+                    }
+                }.flatMap { it.await() }.distinctBy { it.id }
+            }.getOrElse { emptyList() }
+        }
+        val artist = artistDef.await().toArtistOrNull() ?: throw IllegalStateException("Artiste Spotify introuvable")
+        // L'endpoint "top tracks" a été retiré : on cherche les titres de l'artiste.
+        val tracks = runCatching {
+            searchFullCatalog(accessToken, "artist:\"${artist.name}\"", pages = 3).tracks
+                .filter { it.artistName.contains(artist.name, ignoreCase = true) }
+        }.getOrElse { emptyList() }
+        Triple(artist.copy(trackCount = tracks.size), tracks, albumsDef.await())
     }
 }

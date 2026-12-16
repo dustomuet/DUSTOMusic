@@ -472,7 +472,7 @@ class AudiusDtoParsingTest {
             }
         """.trimIndent()
         val spSearch = moshi.adapter(SpotifySearchResponseDto::class.java).fromJson(searchJson)
-        val mapped = spSearch!!.tracks!!.items!!.first().toTrackOrNull()
+        val mapped = spSearch!!.tracks!!.items!!.first()!!.toTrackOrNull()
         assertNotNull(mapped)
         assertEquals("sp_trk_5W3cjX2J3tjhG8zb6u0qHn", mapped!!.id)
         assertEquals("M83", mapped.artistName)
@@ -480,6 +480,28 @@ class AudiusDtoParsingTest {
         assertEquals("Spotify", mapped.provider)
         assertTrue(mapped.isPreviewOnly)
         assertFalse(mapped.isDownloadable)
+    }
+
+    @Test
+    fun `parses full spotify search with artists albums playlists and null items`() {
+        val moshi = AudiusServiceManager().moshi
+        val json = """
+            {
+              "tracks": {"items": [null, {"id": "5W3cjX2J3tjhG8zb6u0qHn", "name": "Midnight City", "artists": [{"id": "a1", "name": "M83"}]}]},
+              "artists": {"items": [null, {"id": "a1", "name": "M83", "followers": {"total": 42}, "images": [{"url": "https://i.scdn.co/a", "width": 640, "height": 640}]}]},
+              "albums": {"items": [{"id": "alb1", "name": "Hurry Up, We're Dreaming", "release_date": "2011-10-18", "total_tracks": 22, "artists": [{"id": "a1", "name": "M83"}]}]},
+              "playlists": {"items": [null, {"id": "pl1", "name": "Synthwave", "owner": {"display_name": "Spotify"}}]}
+            }
+        """.trimIndent()
+        val res = moshi.adapter(SpotifySearchResponseDto::class.java).fromJson(json)!!
+        assertEquals(1, res.tracks!!.items!!.mapNotNull { it?.toTrackOrNull() }.size)
+        val artist = res.artists!!.items!!.mapNotNull { it?.toArtistOrNull() }.single()
+        assertEquals("sp_art_a1", artist.id)
+        assertEquals(42, artist.followerCount)
+        val album = res.albums!!.items!!.mapNotNull { it?.toAlbumOrNull() }.single()
+        assertEquals("sp_alb_alb1", album.id)
+        assertEquals("sp_art_a1", album.creatorId)
+        assertEquals("sp_pl_pl1", res.playlists!!.items!!.mapNotNull { it?.toPlaylistOrNull() }.single().id)
     }
 
     @Test

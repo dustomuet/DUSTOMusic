@@ -437,7 +437,7 @@ class DustoViewModel(
     fun loadArtistDetail(artistId: String) {
         viewModelScope.launch {
             _artistDetailState.value = UiState.Loading
-            catalogRepo.getArtistDetail(artistId)
+            catalogRepo.getArtistDetail(artistId, spotifyAccessToken = ensureFreshSpotifyToken())
                 .onSuccess { (artist, tracks, collections) ->
                     _artistDetailState.value = UiState.Success(
                         ArtistDetailState(artist, tracks, collections)
@@ -455,7 +455,7 @@ class DustoViewModel(
         customPlaylistJob?.cancel()
         viewModelScope.launch {
             _collectionDetailState.value = UiState.Loading
-            catalogRepo.getAlbumOrPlaylistDetail(collectionId)
+            catalogRepo.getAlbumOrPlaylistDetail(collectionId, spotifyAccessToken = ensureFreshSpotifyToken())
                 .onSuccess { col -> _collectionDetailState.value = UiState.Success(col) }
                 .onFailure { err ->
                     _collectionDetailState.value = UiState.Error(
@@ -536,11 +536,19 @@ class DustoViewModel(
             val resolved = catalogRepo.resolveSpotifyTrackInApp(track)
             if (resolved != null) {
                 playYouTubeTracks(listOf(resolved), 0)
-            } else if (track.streamUrl.isNotBlank()) {
-                _youTubeState.value = YouTubePlaybackUiState()
-                playerController.playQueue(listOf(track), 0, settingsState.value.offlineModeOnly)
             } else {
-                _snackbarEvents.tryEmit("Impossible de trouver une source audio intégrée pour ce titre.")
+                // Aucune vidéo YouTube lisible : titre complet Audius, sinon extrait Deezer, sinon l'aperçu Spotify.
+                val fallback = catalogRepo.resolveLegalAudioFallbackTrack(track)
+                    ?: track.takeIf { it.streamUrl.isNotBlank() }
+                if (fallback != null) {
+                    _youTubeState.value = YouTubePlaybackUiState()
+                    playerController.playQueue(listOf(fallback), 0, offlineOnly = false)
+                    if (fallback.isPreviewOnly) {
+                        _snackbarEvents.tryEmit("Version complète introuvable : extrait de 30 s.")
+                    }
+                } else {
+                    _snackbarEvents.tryEmit("Impossible de trouver une source audio pour ce titre.")
+                }
             }
         }
     }
@@ -1203,7 +1211,7 @@ class DustoViewModel(
                 val expiresAt = now + ((refreshed.expiresInSec ?: 3600L) * 1000L)
                 settingsStore.saveSpotifyTokens(
                     accessToken = newAccess,
-                    refreshToken = refreshed.refreshToken.orEmpty(),
+                    refreshToken = refreshed.refreshToken?.takeIf { it.isNotBlank() } ?: current.spotifyRefreshToken,
                     expiresAtMs = expiresAt
                 )
                 return newAccess
