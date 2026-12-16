@@ -193,7 +193,7 @@ fun SearchScreen(
                                     color = DustoWhite
                                 )
                                 Text(
-                                    text = "Appuyez pour extraire pochette oEmbed & lancer sur YouTube Music",
+                                    text = "Appuyez pour charger pochette & lecture dans Dustø",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = DustoSilver
                                 )
@@ -592,8 +592,7 @@ fun SearchResultsScreen(
     onAddToPlaylist: (Track) -> Unit,
     onDownloadTrack: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
-    onOpenCollection: (AlbumOrPlaylist) -> Unit,
-    onOpenYouTubeMusic: (Track) -> Unit = {}
+    onOpenCollection: (AlbumOrPlaylist) -> Unit
 ) {
     var editableQuery by remember(query) { mutableStateOf(query) }
     var selectedTab by remember { mutableStateOf(SearchTab.ALL) }
@@ -816,8 +815,7 @@ fun SearchResultsScreen(
                                         track = track,
                                         isFavorite = favoriteIds.contains(track.id),
                                         isPlayingThis = playbackState.currentTrack?.id == track.id,
-                                        onOpenYouTubeMusic = { onOpenYouTubeMusic(track) },
-                                        onPlayPreview = { onPlayTracks(displayedTracks, idx) },
+                                        onPlayInApp = { onPlayTracks(displayedTracks, idx) },
                                         onFavoriteClick = { onToggleFavorite(track) },
                                         onAddToPlaylist = { onAddToPlaylist(track) }
                                     )
@@ -851,8 +849,7 @@ private fun SpotifyHybridTrackCard(
     track: Track,
     isFavorite: Boolean,
     isPlayingThis: Boolean,
-    onOpenYouTubeMusic: () -> Unit,
-    onPlayPreview: () -> Unit,
+    onPlayInApp: () -> Unit,
     onFavoriteClick: () -> Unit,
     onAddToPlaylist: () -> Unit
 ) {
@@ -861,6 +858,7 @@ private fun SpotifyHybridTrackCard(
         crimsonAccent = true,
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onPlayInApp)
             .testTag("spotify_hybrid_card_${track.id}")
     ) {
         Column(
@@ -888,7 +886,7 @@ private fun SpotifyHybridTrackCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (track.streamUrl.isNotBlank()) "SPOTIFY • APERÇU & YT MUSIC" else "SPOTIFY OEMBED • 0 $",
+                        text = "SPOTIFY • LECTURE INTÉGRÉE",
                         style = MaterialTheme.typography.labelSmall,
                         color = SuccessGreen
                     )
@@ -928,39 +926,21 @@ private fun SpotifyHybridTrackCard(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Button(
+                onClick = onPlayInApp,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DustoCrimson,
+                    contentColor = DustoWhite
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("spotify_play_in_app_btn_${track.id}")
             ) {
-                Button(
-                    onClick = onOpenYouTubeMusic,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DustoCrimson,
-                        contentColor = DustoWhite
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .testTag("spotify_open_ytmusic_btn_${track.id}")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Écouter sur YouTube Music", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (track.streamUrl.isNotBlank()) {
-                    OutlinedButton(
-                        onClick = onPlayPreview,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("spotify_preview_btn_${track.id}")
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = DustoWhite, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("30s", color = DustoWhite)
-                    }
-                }
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Lire dans Dustø", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

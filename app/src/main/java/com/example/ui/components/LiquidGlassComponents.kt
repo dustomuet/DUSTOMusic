@@ -82,7 +82,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.PlaybackUiState
 import com.example.model.Track
-import com.example.player.YouTubeMusicLauncher
 import com.example.ui.theme.DustoBlack
 import com.example.ui.theme.DustoCrimson
 import com.example.ui.theme.DustoCrimsonGlow
@@ -382,7 +381,7 @@ fun TrackRowItem(
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                text = if (track.isPreviewOnly) "SPOTIFY • 30S" else "SPOTIFY • YT MUSIC",
+                                text = "SPOTIFY",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SuccessGreen
                             )
@@ -505,18 +504,6 @@ fun TrackRowItem(
                             onDownloadClick()
                         }
                     )
-                    if (track.isPreviewOnly || track.provider == "Spotify" || track.provider == "YouTube") {
-                        DropdownMenuItem(
-                            text = { Text("Écouter sur YouTube Music", color = DustoWhite) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = DustoCrimsonGlow)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                YouTubeMusicLauncher.openTrack(context, track)
-                            }
-                        )
-                    }
                     if (onArtistClick != null && track.artistId.isNotBlank()) {
                         DropdownMenuItem(
                             text = { Text("Voir l'artiste", color = DustoWhite) },

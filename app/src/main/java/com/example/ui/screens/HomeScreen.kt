@@ -480,6 +480,32 @@ fun HomeScreen(
                     }
                 }
 
+                // Mainstream Hits (YouTube Music catalog playable in-app)
+                if (bundle.youTubeTrending.isNotEmpty()) {
+                    item {
+                        SectionHeader(
+                            title = "Hits du moment",
+                            subtitle = "Catalogue YouTube Music — lecture directe dans Dustø"
+                        )
+                    }
+                    itemsIndexed(bundle.youTubeTrending.take(10), key = { _, t -> "ythome_${t.id}" }) { idx, track ->
+                        TrackRowItem(
+                            track = track,
+                            isPlayingThis = playbackState.currentTrack?.id == track.id,
+                            isActuallyPlaying = playbackState.isPlaying,
+                            isFavorite = favoriteIds.contains(track.id),
+                            isDownloaded = downloadedIds.contains(track.id),
+                            isDownloading = activeDownloadIds.contains(track.id),
+                            onPlayClick = { onPlayTracks(bundle.youTubeTrending, idx) },
+                            onFavoriteClick = { onToggleFavorite(track) },
+                            onAddToQueue = { onAddToQueue(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            onDownloadClick = { onDownloadTrack(track) },
+                            onArtistClick = null
+                        )
+                    }
+                }
+
                 // Trending Tracks
                 if (bundle.trending.isNotEmpty()) {
                     item {

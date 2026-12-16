@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,7 +20,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -34,9 +38,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,14 +65,15 @@ import com.example.data.firebase.authStateFlow
 import com.example.data.firebase.configureAppCheck
 import com.example.data.firebase.signOut
 import com.example.data.local.AppSettingsState
+import com.example.data.remote.extractYouTubeVideoId
 import com.example.di.AppContainer
 import com.example.model.Track
-import com.example.player.YouTubeMusicLauncher
 import com.example.ui.components.BottomNavTab
 import com.example.ui.components.DustoBackdrop
 import com.example.ui.components.DustoBottomBar
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.YouTubeEmbedController
+import com.example.ui.components.YouTubeEmbedPlayer
 import com.example.ui.navigation.DustoRoute
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.AuthScreen
@@ -79,6 +91,7 @@ import com.example.ui.screens.SearchResultsScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.theme.DustoBlack
 import com.example.ui.theme.DustoTheme
 import com.example.ui.viewmodel.DustoViewModel
 import com.example.ui.viewmodel.GUEST_USER_ID
@@ -89,6 +102,7 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val _pendingSpotifyCallback = MutableStateFlow<Uri?>(null)
@@ -290,23 +304,6 @@ private fun DustoAuthenticatedShell(
         }
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.openYouTubeMusicEvents.collect { track ->
-            val opened = YouTubeMusicLauncher.openTrack(context, track)
-            if (!opened) {
-                snackbarHostState.showSnackbar("Impossible d'ouvrir YouTube Music ou le navigateur.")
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.openFullPlayerEvents.collect {
-            navController.navigate(DustoRoute.FullPlayer) {
-                launchSingleTop = true
-            }
-        }
-    }
-
     LaunchedEffect(effectivePlaybackState.playbackError) {
         val err = effectivePlaybackState.playbackError
         if (!err.isNullOrBlank()) {
@@ -359,10 +356,68 @@ private fun DustoAuthenticatedShell(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        DustoBackdrop()
+    var fullPlayerVideoMode by rememberSaveable { mutableStateOf(false) }
+    var videoSlotRect by remember { mutableStateOf<Rect?>(null) }
+    var rootBounds by remember { mutableStateOf<Rect?>(null) }
+    val density = LocalDensity.current
+    val activeYouTubeTrack = if (youTubeState.isActive) youTubeState.currentTrack else null
+    val activeYouTubeVideoId = remember(activeYouTubeTrack?.id, activeYouTubeTrack?.streamUrl) {
+        activeYouTubeTrack?.let { tr ->
+            extractYouTubeVideoId(tr.streamUrl) ?: tr.id.removePrefix("yt_vid_").takeIf { it.isNotBlank() }
+        }
+    }
+    LaunchedEffect(activeYouTubeTrack?.id) {
+        if (activeYouTubeTrack == null) {
+            youTubeEmbedController = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords -> rootBounds = coords.boundsInRoot() }
+    ) {
+        DustoBackdrop(
+            modifier = Modifier
+                .background(DustoBlack)
+                .zIndex(0f)
+        )
+
+        if (!activeYouTubeVideoId.isNullOrBlank()) {
+            val slot = videoSlotRect
+            val root = rootBounds
+            val showVideoOverlay = isFullPlayer && fullPlayerVideoMode && slot != null && root != null
+            val embedModifier = if (showVideoOverlay && slot != null && root != null) {
+                val offsetX = (slot.left - root.left).roundToInt()
+                val offsetY = (slot.top - root.top).roundToInt()
+                val widthDp = with(density) { slot.width.toDp() }
+                val heightDp = with(density) { slot.height.toDp() }
+                Modifier
+                    .offset { IntOffset(offsetX, offsetY) }
+                    .size(widthDp, heightDp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .zIndex(2f)
+            } else {
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .size(240.dp)
+                    .zIndex(-1f)
+            }
+            Box(modifier = embedModifier) {
+                YouTubeEmbedPlayer(
+                    videoId = activeYouTubeVideoId,
+                    onControllerReady = { controller -> youTubeEmbedController = controller },
+                    onPlaybackSnapshot = { playing, buffering, posMs, durMs ->
+                        viewModel.updateYouTubeSnapshot(playing, buffering, posMs, durMs)
+                    },
+                    onTrackEnded = { viewModel.nextYouTube() },
+                    onEmbedError = { code -> viewModel.handleYouTubeEmbedError(code) }
+                )
+            }
+        }
 
         Scaffold(
+            modifier = Modifier.zIndex(1f),
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
@@ -467,8 +522,7 @@ private fun DustoAuthenticatedShell(
                                 } else {
                                     navController.navigate(DustoRoute.PlaylistDetail(col.id, isCustom = false))
                                 }
-                            },
-                            onOpenYouTubeMusic = { track -> viewModel.openOnYouTubeMusic(track) }
+                            }
                         )
                     }
 
@@ -576,6 +630,9 @@ private fun DustoAuthenticatedShell(
                             lyricsState = lyricsState,
                             isFavorite = currentTrack != null && favoriteIds.contains(currentTrack.id),
                             isDownloaded = currentTrack != null && downloadedIds.contains(currentTrack.id),
+                            showVideoMode = fullPlayerVideoMode,
+                            onToggleVideoMode = { fullPlayerVideoMode = it },
+                            onVideoSlotPositioned = { videoSlotRect = it },
                             onClose = { navController.popBackStack() },
                             onSeek = { ms ->
                                 if (isYt) youTubeEmbedController?.seekToSeconds(ms / 1000f)
@@ -610,13 +667,7 @@ private fun DustoAuthenticatedShell(
                                 else viewModel.playerController.removeFromQueue(idx)
                             },
                             onStartSleepTimer = { viewModel.startSleepTimer(it) },
-                            onCancelSleepTimer = { viewModel.cancelSleepTimer() },
-                            onYouTubeControllerReady = { controller -> youTubeEmbedController = controller },
-                            onYouTubeSnapshot = { playing, buffering, posMs, durMs ->
-                                viewModel.updateYouTubeSnapshot(playing, buffering, posMs, durMs)
-                            },
-                            onYouTubeTrackEnded = { viewModel.nextYouTube() },
-                            onYouTubeEmbedError = { code -> viewModel.handleYouTubeEmbedError(code) }
+                            onCancelSleepTimer = { viewModel.cancelSleepTimer() }
                         )
                     }
 
@@ -778,7 +829,7 @@ private fun DustoAuthenticatedShell(
                                 onOpenFullPlayer = { navController.navigate(DustoRoute.FullPlayer) },
                                 onTogglePlayPause = {
                                     if (youTubeState.isActive) {
-                                        navController.navigate(DustoRoute.FullPlayer)
+                                        youTubeEmbedController?.togglePlayPause()
                                     } else {
                                         viewModel.playerController.togglePlayPause()
                                     }

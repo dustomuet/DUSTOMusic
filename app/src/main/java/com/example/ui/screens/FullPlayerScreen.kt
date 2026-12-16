@@ -69,11 +69,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,10 +86,7 @@ import com.example.model.LyricsResult
 import com.example.model.PlaybackUiState
 import com.example.model.RepeatModeOption
 import com.example.model.Track
-import com.example.player.YouTubeMusicLauncher
 import com.example.ui.components.LiquidGlassSurface
-import com.example.ui.components.YouTubeEmbedController
-import com.example.ui.components.YouTubeEmbedPlayer
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.DustoBlack
 import com.example.ui.theme.DustoCrimson
@@ -105,6 +103,9 @@ fun FullPlayerScreen(
     lyricsState: UiState<LyricsResult>,
     isFavorite: Boolean,
     isDownloaded: Boolean,
+    showVideoMode: Boolean = false,
+    onToggleVideoMode: (Boolean) -> Unit = {},
+    onVideoSlotPositioned: (Rect?) -> Unit = {},
     onClose: () -> Unit,
     onSeek: (Long) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -121,15 +122,9 @@ fun FullPlayerScreen(
     onJumpToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onStartSleepTimer: (Int) -> Unit,
-    onCancelSleepTimer: () -> Unit,
-    onYouTubeControllerReady: (YouTubeEmbedController) -> Unit = {},
-    onYouTubeSnapshot: (Boolean, Boolean, Long, Long) -> Unit = { _, _, _, _ -> },
-    onYouTubeTrackEnded: () -> Unit = {},
-    onYouTubeEmbedError: (Int) -> Unit = {}
+    onCancelSleepTimer: () -> Unit
 ) {
     val track = playbackState.currentTrack
-    val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     var showLyrics by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
@@ -360,113 +355,116 @@ fun FullPlayerScreen(
                     }
                 }
 
-                // Center Artwork OR Official Embed Player / Synced Lyrics
-                val ytVideoId = remember(track.id, track.streamUrl, track.provider) {
-                    if (track.provider == "YouTube" || track.id.startsWith("yt_vid_")) {
-                        extractYouTubeVideoId(track.streamUrl) ?: track.id.removePrefix("yt_vid_")
-                    } else null
-                }?.takeIf { it.isNotBlank() }
+                // Center Artwork OR Video / Synced Lyrics
+                val isYouTubeTrack = remember(track.id, track.streamUrl, track.provider) {
+                    (track.provider == "YouTube" || track.id.startsWith("yt_vid_")) &&
+                        !(extractYouTubeVideoId(track.streamUrl) ?: track.id.removePrefix("yt_vid_")).isNullOrBlank()
+                }
 
-                Box(
+                LaunchedEffect(isYouTubeTrack, showVideoMode, showLyrics) {
+                    if (!isYouTubeTrack || !showVideoMode || showLyrics) {
+                        onVideoSlotPositioned(null)
+                    }
+                }
+
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    if (ytVideoId != null) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                    if (isYouTubeTrack && !showLyrics) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0x28FFFFFF))
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            Surface(
+                                onClick = { onToggleVideoMode(false) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (!showVideoMode) DustoCrimson else Color.Transparent,
+                                modifier = Modifier.testTag("player_mode_audio_btn")
+                            ) {
+                                Text(
+                                    text = "Chanson",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = DustoWhite,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = { onToggleVideoMode(true) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (showVideoMode) DustoCrimson else Color.Transparent,
+                                modifier = Modifier.testTag("player_mode_video_btn")
+                            ) {
+                                Text(
+                                    text = "Vidéo",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = DustoWhite,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (showLyrics) {
+                            SyncedLyricsPane(
+                                lyricsState = lyricsState,
+                                positionMs = playbackState.positionMs,
+                                onSeekToMs = onSeek
+                            )
+                        } else if (isYouTubeTrack && showVideoMode) {
                             LiquidGlassSurface(
                                 cornerRadius = 22.dp,
                                 crimsonAccent = playbackState.isPlaying,
-                                modifier = if (showLyrics) {
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(190.dp)
-                                } else {
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(16f / 9f)
-                                        .align(Alignment.CenterHorizontally)
-                                }
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .onGloballyPositioned { coords ->
+                                        onVideoSlotPositioned(coords.boundsInRoot())
+                                    }
                             ) {
-                                YouTubeEmbedPlayer(
-                                    videoId = ytVideoId,
-                                    onControllerReady = onYouTubeControllerReady,
-                                    onPlaybackSnapshot = onYouTubeSnapshot,
-                                    onTrackEnded = onYouTubeTrackEnded,
-                                    onEmbedError = onYouTubeEmbedError
-                                )
+                                Box(Modifier.fillMaxSize().background(DustoBlack))
                             }
-                            if (showLyrics) {
-                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                    SyncedLyricsPane(
-                                        lyricsState = lyricsState,
-                                        positionMs = playbackState.positionMs,
-                                        onSeekToMs = onSeek
+                        } else {
+                            LiquidGlassSurface(
+                                cornerRadius = 28.dp,
+                                crimsonAccent = playbackState.isPlaying,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.86f)
+                                    .aspectRatio(1f)
+                            ) {
+                                if (track.artworkUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = track.artworkUrl,
+                                        contentDescription = "Pochette de ${track.title}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Streaming vidéo • sans téléchargement",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = DustoSilver,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            uriHandler.openUri("https://www.youtube.com/watch?v=$ytVideoId")
-                                        },
-                                        modifier = Modifier.testTag("open_youtube_external_btn")
-                                    ) {
+                                } else {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                            Icons.Default.MusicNote,
                                             contentDescription = null,
-                                            tint = DustoCrimsonGlow,
-                                            modifier = Modifier.size(16.dp)
+                                            tint = DustoSilver,
+                                            modifier = Modifier.size(72.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Ouvrir sur YouTube", color = DustoCrimsonGlow)
                                     }
                                 }
                             }
                         }
-                    } else if (!showLyrics) {
-                        LiquidGlassSurface(
-                            cornerRadius = 28.dp,
-                            crimsonAccent = playbackState.isPlaying,
-                            modifier = Modifier
-                                .fillMaxWidth(0.88f)
-                                .aspectRatio(1f)
-                        ) {
-                            if (track.artworkUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = track.artworkUrl,
-                                    contentDescription = "Pochette de ${track.title}",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.MusicNote, contentDescription = null, tint = DustoSilver, modifier = Modifier.size(72.dp))
-                                }
-                            }
-                        }
-                    } else {
-                        SyncedLyricsPane(
-                            lyricsState = lyricsState,
-                            positionMs = playbackState.positionMs,
-                            onSeekToMs = onSeek
-                        )
                     }
                 }
 
@@ -517,24 +515,6 @@ fun FullPlayerScreen(
                                 contentDescription = "Favori",
                                 tint = if (isFavorite) DustoCrimson else DustoSilver
                             )
-                        }
-                    }
-
-                    if (track.provider == "Spotify" || track.isPreviewOnly) {
-                        TextButton(
-                            onClick = { YouTubeMusicLauncher.openTrack(context, track) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("full_player_open_yt_music_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                tint = DustoCrimsonGlow,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Écouter sur YouTube Music", color = DustoCrimsonGlow)
                         }
                     }
 

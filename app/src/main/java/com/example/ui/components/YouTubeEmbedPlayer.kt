@@ -23,14 +23,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 
 private const val DUSTO_EMBED_ORIGIN = "https://com.dusto.music"
+private const val DUSTO_EMBED_BASE_URL = "https://com.dusto.music/"
 private val SAFE_VIDEO_ID_REGEX = Regex("[^A-Za-z0-9_-]")
 
 interface YouTubeEmbedController {
     fun togglePlayPause()
+    fun play()
     fun pause()
     fun seekToSeconds(seconds: Float)
 }
@@ -55,6 +55,10 @@ fun YouTubeEmbedPlayer(
                 webViewRef?.evaluateJavascript("if(window.dustoTogglePlay) window.dustoTogglePlay();", null)
             }
 
+            override fun play() {
+                webViewRef?.evaluateJavascript("if(window.dustoPlay) window.dustoPlay();", null)
+            }
+
             override fun pause() {
                 webViewRef?.evaluateJavascript("if(window.dustoPause) window.dustoPause();", null)
             }
@@ -67,10 +71,6 @@ fun YouTubeEmbedPlayer(
 
     LaunchedEffect(controller) {
         onControllerReady(controller)
-    }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        controller.pause()
     }
 
     DisposableEffect(Unit) {
@@ -111,10 +111,11 @@ fun YouTubeEmbedPlayer(
                     useWideViewPort = true
                     loadWithOverviewMode = true
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString = userAgentString
+                    userAgentString
                         ?.replace("; wv)", ")")
                         ?.replace("; wv", "")
-                        .orEmpty()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { userAgentString = it }
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun getDefaultVideoPoster(): Bitmap {
@@ -126,12 +127,18 @@ fun YouTubeEmbedPlayer(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val host = request?.url?.host?.lowercase().orEmpty()
+                        // Never block iframe/subframe internal loads inside YouTube's player
+                        if (request?.isForMainFrame != true) return false
+                        val host = request.url?.host?.lowercase().orEmpty()
+                        if (host.isBlank()) return false
                         return !(host.contains("youtube.com") ||
                             host.contains("youtube-nocookie.com") ||
                             host.contains("youtu.be") ||
                             host.contains("googlevideo.com") ||
                             host.contains("google.com") ||
+                            host.contains("googleapis.com") ||
+                            host.contains("gstatic.com") ||
+                            host.contains("ytimg.com") ||
                             host.contains("com.dusto.music"))
                     }
                 }
@@ -179,11 +186,11 @@ fun YouTubeEmbedPlayer(
                     "DustoYtBridge"
                 )
                 loadDataWithBaseURL(
-                    DUSTO_EMBED_ORIGIN,
+                    DUSTO_EMBED_BASE_URL,
                     buildYouTubeIframeHtml(sanitizedVideoId),
                     "text/html",
                     "UTF-8",
-                    "$DUSTO_EMBED_ORIGIN/"
+                    DUSTO_EMBED_BASE_URL
                 )
                 webViewRef = this
             }
@@ -193,6 +200,8 @@ fun YouTubeEmbedPlayer(
 
 private fun buildYouTubeIframeHtml(initialVideoId: String): String {
     val safeId = initialVideoId.replace(SAFE_VIDEO_ID_REGEX, "")
+    val initialEmbedSrc =
+        "https://www.youtube.com/embed/$safeId?enablejsapi=1&autoplay=1&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&origin=$DUSTO_EMBED_ORIGIN&widget_referrer=$DUSTO_EMBED_BASE_URL"
     return """
         <!DOCTYPE html>
         <html>
@@ -201,39 +210,70 @@ private fun buildYouTubeIframeHtml(initialVideoId: String): String {
           <meta name="referrer" content="strict-origin-when-cross-origin" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
           <style>
-            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
-            #player, #player iframe { width: 100%; height: 100%; border: 0; }
+            html, body, #player-wrap { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
+            #player { width: 100%; height: 100%; border: 0; display: block; }
           </style>
         </head>
         <body>
-          <div id="player"></div>
+          <div id="player-wrap">
+            <iframe
+              id="player"
+              width="100%"
+              height="100%"
+              src="$initialEmbedSrc"
+              frameborder="0"
+              referrerpolicy="strict-origin-when-cross-origin"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowfullscreen></iframe>
+          </div>
           <script src="https://www.youtube.com/iframe_api" onerror="DustoYtBridge.onPlayerError(5)"></script>
           <script>
             var player = null;
             var pendingId = '$safeId';
+            var activeLoadedId = '$safeId';
+            var retriedNoCookieForId = '';
             var progressTimer = null;
 
-            function onYouTubeIframeAPIReady() {
+            function buildEmbedUrl(hostBase, vid) {
+              return hostBase + '/embed/' + vid +
+                '?enablejsapi=1&autoplay=1&playsinline=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1' +
+                '&origin=$DUSTO_EMBED_ORIGIN&widget_referrer=$DUSTO_EMBED_BASE_URL';
+            }
+
+            function retryWithNoCookie(vid) {
+              if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+              if (player && typeof player.destroy === 'function') {
+                try { player.destroy(); } catch (e) {}
+                player = null;
+              }
+              var wrap = document.getElementById('player-wrap');
+              if (!wrap) return false;
+              wrap.innerHTML = '';
+              var newFrame = document.createElement('iframe');
+              newFrame.id = 'player';
+              newFrame.width = '100%';
+              newFrame.height = '100%';
+              newFrame.frameBorder = '0';
+              newFrame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+              newFrame.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
+              newFrame.allowFullscreen = true;
+              newFrame.src = buildEmbedUrl('https://www.youtube-nocookie.com', vid);
+              wrap.appendChild(newFrame);
+              bindPlayer();
+              return true;
+            }
+
+            function bindPlayer() {
+              if (typeof YT === 'undefined' || !YT.Player) return;
               player = new YT.Player('player', {
-                host: 'https://www.youtube-nocookie.com',
-                width: '100%',
-                height: '100%',
-                videoId: pendingId,
-                playerVars: {
-                  autoplay: 1,
-                  playsinline: 1,
-                  controls: 1,
-                  rel: 0,
-                  modestbranding: 1,
-                  enablejsapi: 1,
-                  origin: '$DUSTO_EMBED_ORIGIN',
-                  widget_referrer: '$DUSTO_EMBED_ORIGIN'
-                },
                 events: {
                   onReady: function(ev) {
                     var dur = (typeof ev.target.getDuration === 'function') ? (ev.target.getDuration() || 0) : 0;
                     DustoYtBridge.onPlayerReady(dur);
-                    if (pendingId && typeof ev.target.loadVideoById === 'function') {
+                    if (pendingId && pendingId !== activeLoadedId && typeof ev.target.loadVideoById === 'function') {
+                      activeLoadedId = pendingId;
+                      ev.target.loadVideoById(pendingId);
+                    } else if (typeof ev.target.playVideo === 'function') {
                       ev.target.playVideo();
                     }
                     startProgressPoll();
@@ -242,10 +282,19 @@ private fun buildYouTubeIframeHtml(initialVideoId: String): String {
                     DustoYtBridge.onStateChange(ev.data);
                   },
                   onError: function(ev) {
-                    DustoYtBridge.onPlayerError(ev.data);
+                    var code = ev && ev.data ? ev.data : 5;
+                    if ((code === 152 || code === 153) && activeLoadedId && retriedNoCookieForId !== activeLoadedId) {
+                      retriedNoCookieForId = activeLoadedId;
+                      if (retryWithNoCookie(activeLoadedId)) return;
+                    }
+                    DustoYtBridge.onPlayerError(code);
                   }
                 }
               });
+            }
+
+            function onYouTubeIframeAPIReady() {
+              bindPlayer();
             }
 
             function startProgressPoll() {
@@ -261,9 +310,24 @@ private fun buildYouTubeIframeHtml(initialVideoId: String): String {
             }
 
             window.dustoLoadVideo = function(vid) {
+              if (!vid || vid === activeLoadedId) return;
               pendingId = vid;
+              retriedNoCookieForId = '';
               if (player && typeof player.loadVideoById === 'function') {
+                activeLoadedId = vid;
                 player.loadVideoById(vid);
+              } else {
+                var frame = document.getElementById('player');
+                if (frame) {
+                  activeLoadedId = vid;
+                  frame.src = buildEmbedUrl('https://www.youtube.com', vid);
+                }
+              }
+            };
+
+            window.dustoPlay = function() {
+              if (player && typeof player.playVideo === 'function') {
+                player.playVideo();
               }
             };
 

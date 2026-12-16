@@ -202,9 +202,19 @@ class MusicCatalogRepository(
                     }.getOrElse { emptyList() }
                 }
 
+                val ytTrendingDef = async {
+                    runCatching {
+                        youTubeManager.getTrendingMusic()
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        Log.w(TAG, "YouTube Music home failed", it)
+                    }.getOrElse { emptyList() }
+                }
+
                 val audiusTriple = audiusDef.await()
                 val (archiveAlbums, archiveTracks) = archiveDef.await()
                 val liveRadios = radioDef.await()
+                val ytTrending = ytTrendingDef.await()
 
                 val host = audiusTriple?.first?.second.orEmpty()
                 val audiusTrendingDtos = audiusTriple?.first?.first.orEmpty()
@@ -288,7 +298,7 @@ class MusicCatalogRepository(
                     trending = mergedTrending,
                     newReleases = mergedNewReleases,
                     liveRadios = liveRadios,
-                    youTubeTrending = emptyList(),
+                    youTubeTrending = ytTrending,
                     downloadableTracks = downloadable,
                     popularArtists = mergedArtists,
                     trendingPlaylists = mergedCollections
@@ -484,10 +494,10 @@ class MusicCatalogRepository(
                     val directVideoId = extractYouTubeVideoId(query)
                     if (directVideoId != null) {
                         listOf(youTubeManager.resolveVideoTrack(directVideoId))
-                    } else if (youTubeManager.isApiKeyConfigured()) {
-                        youTubeManager.searchMusic(query)
-                    } else {
+                    } else if (extractSpotifyResource(query) != null) {
                         emptyList()
+                    } else {
+                        youTubeManager.searchMusic(query)
                     }
                 }.onFailure {
                     if (it is CancellationException) throw it
@@ -521,9 +531,9 @@ class MusicCatalogRepository(
             val isDirectSpotifyLookup = extractSpotifyResource(query) != null
             val isDirectYouTubeLookup = extractYouTubeVideoId(query) != null
             val combinedTracks = when {
-                isDirectSpotifyLookup -> (spotifyTracks + fullTracks + radioTracks + youtubeTracks).distinctBy { it.id }
+                isDirectSpotifyLookup -> (spotifyTracks + youtubeTracks + fullTracks + radioTracks).distinctBy { it.id }
                 isDirectYouTubeLookup -> (youtubeTracks + spotifyTracks + fullTracks + radioTracks).distinctBy { it.id }
-                else -> (spotifyTracks + fullTracks + radioTracks + youtubeTracks).distinctBy { it.id }
+                else -> (spotifyTracks + youtubeTracks + fullTracks + radioTracks).distinctBy { it.id }
             }
 
             val archiveArtists = archiveTracks
@@ -612,10 +622,22 @@ class MusicCatalogRepository(
                 }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
             }
 
+            val ytSuggestDef = async {
+                runCatching {
+                    if (extractSpotifyResource(clean) != null || extractYouTubeVideoId(clean) != null) {
+                        emptyList()
+                    } else {
+                        youTubeManager.searchYouTubeMusicSongs(query = clean, limit = 4)
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrElse { emptyList() }
+            }
+
             val (audiusTracks, audiusArtists) = audiusDef.await()
             val dzHints = deezerQueryHintsDef.await()
+            val ytSuggestTracks = ytSuggestDef.await()
 
             val querySuggestions = buildList {
+                ytSuggestTracks.forEach { add("${it.title} ${it.artistName}".trim()) }
                 audiusArtists.forEach { add(it.name) }
                 audiusTracks.forEach { add(it.title) }
                 dzHints.forEach { add(it) }
@@ -628,9 +650,145 @@ class MusicCatalogRepository(
             SearchSuggestionsBundle(
                 queries = querySuggestions,
                 artists = audiusArtists.take(4),
-                tracks = audiusTracks.take(4)
+                tracks = (ytSuggestTracks + audiusTracks).distinctBy { it.id }.take(6)
             )
         }
+    }
+
+    suspend fun resolveSpotifyTrackInApp(track: Track): Track? {
+        val cleanArtist = track.artistName
+            .takeUnless { it.equals("Spotify", ignoreCase = true) }
+            .orEmpty()
+        val searchQuery = listOf(track.title.trim(), cleanArtist.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (searchQuery.isBlank()) return null
+
+        val ytMatch = runCatching { youTubeManager.searchMusic(searchQuery).firstOrNull() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        if (ytMatch != null) {
+            return ytMatch.copy(
+                title = track.title.ifBlank { ytMatch.title },
+                artistName = cleanArtist.ifBlank { ytMatch.artistName },
+                albumTitle = track.albumTitle.ifBlank { ytMatch.albumTitle },
+                artworkUrl = track.artworkUrl.ifBlank { ytMatch.artworkUrl }
+            )
+        }
+        return null
+    }
+
+    suspend fun findAlternativeYouTubeTracks(track: Track, excludedIds: Set<String>): List<Track> = coroutineScope {
+        val cleanArtist = track.artistName
+            .takeUnless { it.equals("YouTube", ignoreCase = true) || it.equals("YouTube Music", ignoreCase = true) }
+            .orEmpty()
+        val cleanTitle = track.title.replace(Regex("\\s*\\([^)]*\\)|\\s*\\[[^]]*\\]"), "").trim()
+            .ifBlank { track.title.trim() }
+        val searchQuery = listOf(cleanTitle, cleanArtist.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (searchQuery.isBlank()) return@coroutineScope emptyList()
+
+        val key = youTubeManager.configuredApiKey()
+        val apiDef = async {
+            if (key != null) {
+                runCatching {
+                    youTubeManager.dataApi.searchMusicVideos(query = searchQuery, key = key)
+                        .items.orEmpty()
+                        .mapNotNull { it.toTrackOrNull() }
+                }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            } else emptyList()
+        }
+        val lyricsDef = async {
+            runCatching {
+                youTubeManager.searchYouTubeWebVideos(query = "$searchQuery lyrics", limit = 6)
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+        }
+        val audioDef = async {
+            runCatching {
+                youTubeManager.searchYouTubeWebVideos(query = "$searchQuery audio", limit = 6)
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+        }
+        val coverDef = async {
+            runCatching {
+                youTubeManager.searchYouTubeWebVideos(query = "$searchQuery live cover remix", limit = 4)
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+        }
+
+        val combined = LinkedHashMap<String, Track>()
+        (apiDef.await() + lyricsDef.await() + audioDef.await() + coverDef.await())
+            .asSequence()
+            .filter { !excludedIds.contains(it.id) }
+            .forEach { combined.putIfAbsent(it.id, it) }
+
+        val topPool = combined.values.take(6).toList()
+        if (topPool.isEmpty()) return@coroutineScope emptyList()
+
+        val checked = topPool.map { candidate ->
+            async {
+                val vid = extractYouTubeVideoId(candidate.streamUrl) ?: candidate.id.removePrefix("yt_vid_")
+                val embeddable = runCatching { youTubeManager.checkPlayableInEmbed(vid) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                candidate to embeddable
+            }
+        }.awaitAll()
+
+        checked
+            .filter { (_, embeddable) -> embeddable != false }
+            .sortedByDescending { (_, embeddable) -> if (embeddable == true) 1 else 0 }
+            .map { (candidate, _) ->
+                candidate.copy(
+                    title = track.title.ifBlank { candidate.title },
+                    artistName = track.artistName.ifBlank { candidate.artistName },
+                    artworkUrl = track.artworkUrl.ifBlank { candidate.artworkUrl }
+                )
+            }
+    }
+
+    suspend fun resolveLegalAudioFallbackTrack(track: Track): Track? = coroutineScope {
+        val cleanArtist = track.artistName
+            .takeUnless {
+                it.equals("YouTube", ignoreCase = true) ||
+                    it.equals("YouTube Music", ignoreCase = true) ||
+                    it.equals("Spotify", ignoreCase = true)
+            }
+            .orEmpty()
+        val cleanTitle = track.title.replace(Regex("\\s*\\([^)]*\\)|\\s*\\[[^]]*\\]"), "").trim()
+            .ifBlank { track.title.trim() }
+        val searchQuery = listOf(cleanTitle, cleanArtist.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (searchQuery.isBlank()) return@coroutineScope null
+
+        val deezerDef = async {
+            runCatching {
+                deezerManager.api.searchTracks(query = searchQuery, limit = 6)
+                    .data.orEmpty().mapNotNull { it.toTrack() }
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+        }
+        val audiusDef = async {
+            runCatching {
+                withHostFailover { api, host ->
+                    api.searchTracks(query = searchQuery, limit = 6).data.orEmpty().map { it.toTrack(host) }
+                }
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+        }
+
+        val deezerTracks = deezerDef.await().filter { it.streamUrl.isNotBlank() }
+        val audiusTracks = audiusDef.await().filter { it.streamUrl.isNotBlank() }
+
+        val needle = cleanTitle.lowercase()
+        val exactAudius = audiusTracks.firstOrNull { cand ->
+            val candTitle = cand.title.lowercase()
+            candTitle.contains(needle) && (cleanArtist.isBlank() ||
+                cand.artistName.contains(cleanArtist, ignoreCase = true) ||
+                candTitle.contains(cleanArtist, ignoreCase = true))
+        }
+        val best = exactAudius ?: deezerTracks.firstOrNull() ?: audiusTracks.firstOrNull() ?: return@coroutineScope null
+        best.copy(
+            artworkUrl = track.artworkUrl.ifBlank { best.artworkUrl }
+        )
     }
 
     suspend fun getArtistDetail(artistId: String): Result<Triple<Artist, List<Track>, List<AlbumOrPlaylist>>> =

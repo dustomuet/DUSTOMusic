@@ -323,17 +323,17 @@ class DustoViewModel(
     private val _youTubeState = MutableStateFlow(YouTubePlaybackUiState())
     val youTubeState: StateFlow<YouTubePlaybackUiState> = _youTubeState.asStateFlow()
 
-    private val _openFullPlayerEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-    val openFullPlayerEvents: SharedFlow<Unit> = _openFullPlayerEvents.asSharedFlow()
-
-    private val _openYouTubeMusicEvents = MutableSharedFlow<Track>(extraBufferCapacity = 4)
-    val openYouTubeMusicEvents: SharedFlow<Track> = _openYouTubeMusicEvents.asSharedFlow()
-
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
+    private val failedYouTubeTrackIds = hashSetOf<String>()
+    private val pendingYouTubeFailovers = ArrayDeque<Track>()
+    private var youtubeRetryCountForCurrentTrack = 0
+    private var consecutiveYouTubeSkips = 0
     private var customPlaylistJob: Job? = null
     private var searchSuggestJob: Job? = null
+    private var resolveTrackJob: Job? = null
+    private var failoverJob: Job? = null
     private var lastLyricsTrackId: String? = null
 
     init {
@@ -515,10 +515,12 @@ class DustoViewModel(
             playYouTubeTracks(ytOnly, ytStart)
             return
         }
-        if (target != null && target.provider == "Spotify" && target.streamUrl.isBlank()) {
-            openOnYouTubeMusic(target)
+        if (target != null && target.provider == "Spotify") {
+            resolveAndPlaySpotifyInApp(target)
             return
         }
+        resolveTrackJob?.cancel()
+        failoverJob?.cancel()
         _youTubeState.value = YouTubePlaybackUiState()
         val offlineOnly = settingsState.value.offlineModeOnly
         playerController.playQueue(tracks, startIndex, offlineOnly)
@@ -526,13 +528,31 @@ class DustoViewModel(
 
     fun playSingleTrack(track: Track) = playTracks(listOf(track), 0)
 
-    fun openOnYouTubeMusic(track: Track) {
-        recordYouTubeHistory(track)
-        _openYouTubeMusicEvents.tryEmit(track)
+    private fun resolveAndPlaySpotifyInApp(track: Track) {
+        resolveTrackJob?.cancel()
+        resolveTrackJob = viewModelScope.launch {
+            playerController.pauseIfPlaying()
+            _snackbarEvents.tryEmit("Chargement de « ${track.title} »...")
+            val resolved = catalogRepo.resolveSpotifyTrackInApp(track)
+            if (resolved != null) {
+                playYouTubeTracks(listOf(resolved), 0)
+            } else if (track.streamUrl.isNotBlank()) {
+                _youTubeState.value = YouTubePlaybackUiState()
+                playerController.playQueue(listOf(track), 0, settingsState.value.offlineModeOnly)
+            } else {
+                _snackbarEvents.tryEmit("Impossible de trouver une source audio intégrée pour ce titre.")
+            }
+        }
     }
 
     fun playYouTubeTracks(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
+        resolveTrackJob?.cancel()
+        failoverJob?.cancel()
+        failedYouTubeTrackIds.clear()
+        pendingYouTubeFailovers.clear()
+        youtubeRetryCountForCurrentTrack = 0
+        consecutiveYouTubeSkips = 0
         playerController.pauseIfPlaying()
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val active = tracks[safeIdx]
@@ -542,22 +562,32 @@ class DustoViewModel(
             isPlaying = false,
             isBuffering = true,
             positionMs = 0L,
-            durationMs = 0L,
+            durationMs = if (active.durationSec > 0) active.durationSec * 1000L else 0L,
             errorMessage = null
         )
-        _openFullPlayerEvents.tryEmit(Unit)
         recordYouTubeHistory(active)
     }
 
     fun jumpToYouTubeIndex(index: Int) {
+        jumpToYouTubeIndexInternal(index, resetFailState = true)
+    }
+
+    private fun jumpToYouTubeIndexInternal(index: Int, resetFailState: Boolean) {
         val current = _youTubeState.value
         if (index !in current.queue.indices) return
+        failoverJob?.cancel()
+        failedYouTubeTrackIds.clear()
+        pendingYouTubeFailovers.clear()
+        youtubeRetryCountForCurrentTrack = 0
+        if (resetFailState) {
+            consecutiveYouTubeSkips = 0
+        }
         val active = current.queue[index]
         _youTubeState.value = current.copy(
             currentIndex = index,
             isBuffering = true,
             positionMs = 0L,
-            durationMs = 0L,
+            durationMs = if (active.durationSec > 0) active.durationSec * 1000L else 0L,
             errorMessage = null
         )
         recordYouTubeHistory(active)
@@ -580,26 +610,100 @@ class DustoViewModel(
     }
 
     fun updateYouTubeSnapshot(isPlaying: Boolean, isBuffering: Boolean, positionMs: Long, durationMs: Long) {
+        if (isPlaying) {
+            consecutiveYouTubeSkips = 0
+            youtubeRetryCountForCurrentTrack = 0
+        }
         val prev = _youTubeState.value
         _youTubeState.value = prev.copy(
             isPlaying = isPlaying,
             isBuffering = isBuffering,
             positionMs = if (positionMs >= 0L) positionMs else prev.positionMs,
-            durationMs = if (durationMs >= 0L) durationMs else prev.durationMs,
+            durationMs = if (durationMs > 0L) durationMs else prev.durationMs,
             errorMessage = if (isPlaying) null else prev.errorMessage
         )
     }
 
     fun handleYouTubeEmbedError(code: Int) {
+        val current = _youTubeState.value
+        val active = current.currentTrack
+        if (active != null && code in listOf(100, 101, 150, 152, 153)) {
+            failedYouTubeTrackIds.add(active.id)
+            failoverJob?.cancel()
+            failoverJob = viewModelScope.launch {
+                if (youtubeRetryCountForCurrentTrack < 4) {
+                    if (pendingYouTubeFailovers.isEmpty()) {
+                        val found = catalogRepo.findAlternativeYouTubeTracks(active, failedYouTubeTrackIds)
+                        found.forEach { cand ->
+                            if (!failedYouTubeTrackIds.contains(cand.id)) {
+                                pendingYouTubeFailovers.addLast(cand)
+                            }
+                        }
+                    }
+                    var nextAlt: Track? = null
+                    while (pendingYouTubeFailovers.isNotEmpty()) {
+                        val candidate = pendingYouTubeFailovers.removeFirst()
+                        if (!failedYouTubeTrackIds.contains(candidate.id)) {
+                            nextAlt = candidate
+                            break
+                        }
+                    }
+                    if (nextAlt != null) {
+                        youtubeRetryCountForCurrentTrack++
+                        val latest = _youTubeState.value
+                        val idx = latest.currentIndex
+                        if (idx in latest.queue.indices) {
+                            val updatedQueue = latest.queue.toMutableList().apply { set(idx, nextAlt) }
+                            _youTubeState.value = latest.copy(
+                                queue = updatedQueue,
+                                isBuffering = true,
+                                durationMs = if (nextAlt.durationSec > 0) nextAlt.durationSec * 1000L else latest.durationMs,
+                                errorMessage = null
+                            )
+                            return@launch
+                        }
+                    }
+                }
+
+                // All YouTube embed candidates blocked (e.g. copyright 101/150) -> fall back to in-app ExoPlayer audio
+                val audioFallback = catalogRepo.resolveLegalAudioFallbackTrack(active)
+                if (audioFallback != null) {
+                    _youTubeState.value = YouTubePlaybackUiState()
+                    playerController.playQueue(listOf(audioFallback), 0, offlineOnly = false)
+                    val notice = if (audioFallback.isPreviewOnly) {
+                        "YouTube bloque l'intégration (droits d'auteur) : extrait audio activé."
+                    } else {
+                        "YouTube bloque l'intégration (droits d'auteur) : lecture audio Dustø activée."
+                    }
+                    _snackbarEvents.tryEmit(notice)
+                    return@launch
+                }
+
+                val latestQueue = _youTubeState.value
+                val nextIdx = latestQueue.currentIndex + 1
+                if (consecutiveYouTubeSkips < 1 && nextIdx in latestQueue.queue.indices) {
+                    consecutiveYouTubeSkips++
+                    _snackbarEvents.tryEmit("Source indisponible, passage au titre suivant...")
+                    jumpToYouTubeIndexInternal(nextIdx, resetFailState = false)
+                } else {
+                    _youTubeState.value = latestQueue.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = "Lecture intégrée bloquée par droits d'auteur (code $code)."
+                    )
+                }
+            }
+            return
+        }
         val msg = when (code) {
-            2 -> "Identifiant vidéo invalide."
-            5 -> "Erreur du lecteur HTML5. Réessayez ce morceau."
-            101, 150 -> "Cette vidéo bloque la lecture intégrée par choix de l'auteur. Essayez un autre résultat."
+            2 -> "Identifiant audio invalide."
+            5 -> "Erreur du lecteur intégré. Réessayez ce morceau."
+            101, 150 -> "Ce titre bloque la lecture intégrée par choix de l'auteur. Essayez un autre résultat."
             100 -> "Morceau introuvable ou indisponible."
-            152, 153 -> "Lecteur bloqué par les paramètres d'origine YouTube (code $code)."
+            152, 153 -> "Lecteur bloqué par les paramètres de diffusion (code $code)."
             else -> "Lecture impossible (code $code)."
         }
-        _youTubeState.value = _youTubeState.value.copy(
+        _youTubeState.value = current.copy(
             isPlaying = false,
             isBuffering = false,
             errorMessage = msg

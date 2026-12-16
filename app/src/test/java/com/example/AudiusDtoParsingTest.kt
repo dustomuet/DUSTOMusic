@@ -18,8 +18,12 @@ import com.example.data.remote.YouTubeSearchItemDto
 import com.example.data.remote.YouTubeSnippetDto
 import com.example.data.remote.extractSpotifyResource
 import com.example.data.remote.extractYouTubeVideoId
+import com.example.data.remote.parseColonDurationSeconds
 import com.example.data.remote.parseIaDurationSeconds
 import com.example.data.remote.parseSpotifyArtistFromDescription
+import com.example.data.remote.parseYouTubeMusicSearchJson
+import com.example.data.remote.parseYouTubePlayableInEmbed
+import com.example.data.remote.parseYouTubeWebSearchHtml
 import com.example.data.remote.toTrackOrNull
 import com.example.model.Track
 import com.example.player.YouTubeMusicLauncher
@@ -509,5 +513,139 @@ class AudiusDtoParsingTest {
             provider = "Spotify"
         )
         assertTrue(YouTubeMusicLauncher.buildLaunchUrl(spotifyTrack).startsWith("https://music.youtube.com/search?q="))
+    }
+
+    @Test
+    fun `parses youtube music innertube song results with upscaled artwork and colon duration`() {
+        val sampleJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "FGBhQbmPwH8" },
+                                        "thumbnail": {
+                                          "musicThumbnailRenderer": {
+                                            "thumbnail": {
+                                              "thumbnails": [
+                                                { "url": "https://lh3.googleusercontent.com/art=w60-h60-l90-rj" },
+                                                { "url": "https://lh3.googleusercontent.com/art=w120-h120-l90-rj" }
+                                              ]
+                                            }
+                                          }
+                                        },
+                                        "flexColumns": [
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": {
+                                                "runs": [ { "text": "One More Time" } ]
+                                              }
+                                            }
+                                          },
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": {
+                                                "runs": [
+                                                  { "text": "Titre" },
+                                                  { "text": " • " },
+                                                  { "text": "Daft Punk" },
+                                                  { "text": " • " },
+                                                  { "text": "Discovery" },
+                                                  { "text": " • " },
+                                                  { "text": "5:20" }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val tracks = parseYouTubeMusicSearchJson(sampleJson, limit = 10)
+        assertEquals(1, tracks.size)
+        val track = tracks.first()
+        assertEquals("yt_vid_FGBhQbmPwH8", track.id)
+        assertEquals("One More Time", track.title)
+        assertEquals("Daft Punk", track.artistName)
+        assertEquals("Discovery", track.albumTitle)
+        assertEquals(320, track.durationSec)
+        assertEquals("youtube://FGBhQbmPwH8", track.streamUrl)
+        assertEquals("YouTube", track.provider)
+        assertEquals("https://lh3.googleusercontent.com/art=w544-h544-l90-rj", track.artworkUrl)
+        assertEquals(338, parseColonDurationSeconds("5:38"))
+        assertEquals(3723, parseColonDurationSeconds("1:02:03"))
+    }
+
+    @Test
+    fun `parses youtube web search html and playableInEmbed flags`() {
+        val sampleHtml = """
+            <html><body><script>var ytInitialData = {
+              "contents": {
+                "twoColumnSearchResultsRenderer": {
+                  "primaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "itemSectionRenderer": {
+                            "contents": [
+                              {
+                                "videoRenderer": {
+                                  "videoId": "XwxLwG2_Sxk",
+                                  "title": { "runs": [ { "text": "The Weeknd - Blinding Lights (Lyrics)" } ] },
+                                  "ownerText": { "runs": [ { "text": "7clouds" } ] },
+                                  "lengthText": { "simpleText": "3:20" },
+                                  "thumbnail": {
+                                    "thumbnails": [
+                                      { "url": "https://i.ytimg.com/vi/XwxLwG2_Sxk/hq720.jpg" }
+                                    ]
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            };</script></body></html>
+        """.trimIndent()
+
+        val tracks = parseYouTubeWebSearchHtml(sampleHtml, limit = 10)
+        assertEquals(1, tracks.size)
+        val track = tracks.first()
+        assertEquals("yt_vid_XwxLwG2_Sxk", track.id)
+        assertEquals("The Weeknd - Blinding Lights (Lyrics)", track.title)
+        assertEquals("7clouds", track.artistName)
+        assertEquals(200, track.durationSec)
+        assertEquals("youtube://XwxLwG2_Sxk", track.streamUrl)
+        assertEquals("https://i.ytimg.com/vi/XwxLwG2_Sxk/hq720.jpg", track.artworkUrl)
+
+        assertEquals(false, parseYouTubePlayableInEmbed("""{"playabilityStatus":{"status":"OK","playableInEmbed":false}}"""))
+        assertEquals(true, parseYouTubePlayableInEmbed("""{"playabilityStatus":{"status":"OK","playableInEmbed":true}}"""))
+        assertNull(parseYouTubePlayableInEmbed("""{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""))
     }
 }
